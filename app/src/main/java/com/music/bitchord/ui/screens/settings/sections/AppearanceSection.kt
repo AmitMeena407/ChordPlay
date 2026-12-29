@@ -10,10 +10,12 @@
  */
 package com.music.bitchord.ui.screens.settings.sections
 
-import com.music.bitchord.ui.components.ChordPlaySlider
-
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -23,10 +25,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,14 +49,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Brightness4
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.ViewWeek
 import androidx.compose.material.icons.rounded.WaterDrop
@@ -73,6 +75,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,7 +89,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -95,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.settings.AppFontChoice
+import com.music.bitchord.data.settings.AppIconVariant
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.ChordPlayPalette
 import com.music.bitchord.data.settings.CustomPalette
@@ -103,11 +110,16 @@ import com.music.bitchord.data.settings.KeepScreenOnDuration
 import com.music.bitchord.data.settings.MiniPlayerTimelineStyle
 import com.music.bitchord.data.settings.NavPage
 import com.music.bitchord.data.settings.PlayerWaveStyle
+import com.music.bitchord.data.settings.SpeedDialWidgetStyle
+import com.music.bitchord.data.settings.SurfaceStyle
 import com.music.bitchord.data.settings.ThemeMode
+import com.music.bitchord.widget.SpeedDialWidget
+import com.music.bitchord.ui.components.ChordPlaySlider
 import com.music.bitchord.ui.components.IosSwitch
 import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.ui.performance.displayDensityLabel
 import com.music.bitchord.ui.screens.*
+import com.music.bitchord.ui.screens.settings.localizedDescription
 import com.music.bitchord.ui.screens.settings.localizedDetail
 import com.music.bitchord.ui.screens.settings.localizedLabel
 import com.music.bitchord.ui.screens.settings.previews.AppearanceLivePreview
@@ -121,11 +133,13 @@ fun AppearanceSection(
     onOpenCover: () -> Unit,
     onOpenMiniPlayer: () -> Unit,
     onOpenPlayerStyle: () -> Unit = {},
+    onEditSignatureApi: () -> Unit = {},
     contentPadding: PaddingValues,
     initialSearchQuery: String = "",
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
 
     val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
     val amoledDarkMode by AppSettings.amoledDarkMode.collectAsStateWithLifecycle()
@@ -145,15 +159,22 @@ fun AppearanceSection(
     val disableInfiniteLoops by AppSettings.disableInfiniteLoops.collectAsStateWithLifecycle()
     val miniPlayerTimelineStyle by AppSettings.miniPlayerTimelineStyle.collectAsStateWithLifecycle()
     val playerWaveStyle by AppSettings.playerWaveStyle.collectAsStateWithLifecycle()
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val dockStyle by AppSettings.dockStyle.collectAsStateWithLifecycle()
-    val adaptiveDockBlurIntensity by AppSettings.adaptiveDockBlurIntensity.collectAsStateWithLifecycle()
-    val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
+    val surfaceStyle by AppSettings.surfaceStyle.collectAsStateWithLifecycle()
+    val syncSurfaceStyleToNowPlaying by AppSettings.syncSurfaceStyleToNowPlaying.collectAsStateWithLifecycle()
+    val nowPlayingSurfaceStyle by AppSettings.nowPlayingSurfaceStyle.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val liquidGlassIntensity by AppSettings.liquidGlassIntensity.collectAsStateWithLifecycle()
+    val opticalGlassV3Blur by AppSettings.opticalGlassV3Blur.collectAsStateWithLifecycle()
+    val opticalGlassV3Depth by AppSettings.opticalGlassV3Depth.collectAsStateWithLifecycle()
+    val adaptiveDockBlurIntensity by AppSettings.adaptiveDockBlurIntensity.collectAsStateWithLifecycle()
+    val speedDialWidgetStyle by AppSettings.speedDialWidgetStyle.collectAsStateWithLifecycle()
     val liquidGlassSupported = isGlassSupported()
     val navTabs by AppSettings.navTabs.collectAsStateWithLifecycle()
     val keepScreenOn by AppSettings.keepScreenOn.collectAsStateWithLifecycle()
     val keepScreenOnDuration by AppSettings.keepScreenOnDuration.collectAsStateWithLifecycle()
+    val signatureApiEnabled by AppSettings.signatureApiEnabled.collectAsStateWithLifecycle()
+    val signatureApiUrl by AppSettings.signatureApiUrl.collectAsStateWithLifecycle()
     var showNavTabsDialog by remember { mutableStateOf(false) }
 
     var searchQuery by remember(initialSearchQuery) { mutableStateOf(initialSearchQuery) }
@@ -187,7 +208,9 @@ fun AppearanceSection(
             stringResource(R.string.theme),
             stringResource(R.string.pure_black_amoled),
             stringResource(R.string.pure_black_amoled_desc),
-            "dark", "light", "oled", "black", "system",
+            stringResource(R.string.seasonal_theme),
+            stringResource(R.string.seasonal_theme_subtitle),
+            "dark", "light", "oled", "black", "system", "seasonal", "winter", "christmas", "snow",
         )
         val showTypography = matchesSearch(
             searchQuery,
@@ -202,6 +225,15 @@ fun AppearanceSection(
             stringResource(R.string.display_density_subtitle),
             "scale", "density", "compact", "comfortable",
         )
+        val showArtistSignatures = matchesSearch(
+            searchQuery,
+            stringResource(R.string.artist_signatures),
+            stringResource(R.string.artist_signatures_subtitle),
+            stringResource(R.string.artist_signatures_url),
+            stringResource(R.string.artist_signatures_unconfigured),
+            signatureApiUrl,
+            "signature", "signatures", "autograph", "artist", "handwritten", "api",
+        )
         val showDockStyle = matchesSearch(
             searchQuery,
             "dock", "dock style", "navigation", "adaptive",
@@ -211,8 +243,7 @@ fun AppearanceSection(
             stringResource(R.string.adaptive_dock_blur_subtitle),
             stringResource(R.string.liquid_glass),
             stringResource(R.string.liquid_glass_subtitle),
-            stringResource(R.string.glass_intensity),
-            "liquid", "glass", "intensity", "blur", "refraction", "water",
+            "liquid", "glass", "blur",
         )
         val showNavTabs = matchesSearch(
             searchQuery,
@@ -233,7 +264,29 @@ fun AppearanceSection(
             stringResource(R.string.keep_screen_on_indefinitely),
             "screen", "awake", "timeout", "display", "sleep", "indefinitely", "minutes",
         )
-        val showDockSection = showDockStyle || showNavTabs || showKeepScreenOn
+        val showSurfaceStyle = matchesSearch(
+            searchQuery,
+            stringResource(R.string.surface_style),
+            stringResource(R.string.surface_style_liquid_glass),
+            stringResource(R.string.surface_style_frost),
+            stringResource(R.string.surface_style_solid),
+            stringResource(R.string.surface_style_og_chordplay),
+            stringResource(R.string.surface_style_sync_now_playing),
+            stringResource(R.string.now_playing_surface_style),
+            stringResource(R.string.glass_intensity),
+            stringResource(R.string.glass_depth),
+            stringResource(R.string.frost_blur_intensity),
+            stringResource(R.string.frost_blur_intensity_subtitle),
+            "surface", "surface style", "liquid", "glass", "wave glass", "wave", "optical",
+            "frost", "frosted", "acrylic", "solid", "matte", "og", "chordplay",
+            "sync", "now playing", "depth", "bevel", "blur", "blur strength",
+            "intensity", "refraction",
+        )
+        val showDockSection = showSurfaceStyle || showDockStyle || showNavTabs || showKeepScreenOn
+        val showWidgetsSection = matchesSearch(
+            searchQuery,
+            "widgets", "widget", "speed dial", "frosted glass", "wallpaper", "artwork", "style", "home screen",
+        )
 
         val coverTitle = stringResource(R.string.settings_cover)
         val showCover = matchesSearch(searchQuery, coverTitle, "artwork", "animation", "canvas", "full screen")
@@ -261,11 +314,11 @@ fun AppearanceSection(
             "elastic", "physics", "play", "quality pill", "shuffle", "repeat", "lyrics", "queue",
         )
         val anyBelowCover = showMiniPlayer || showPlayerStyle || showColorPalette ||
-            showTheme || showTypography || showDisplayScale || showDockSection
+            showTheme || showTypography || showDisplayScale || showArtistSignatures || showDockSection || showWidgetsSection
         val anyBelowMiniPlayer = showPlayerStyle || showColorPalette ||
-            showTheme || showTypography || showDisplayScale || showDockSection
+            showTheme || showTypography || showDisplayScale || showArtistSignatures || showDockSection || showWidgetsSection
         val anyBelowPlayerStyle = showColorPalette ||
-            showTheme || showTypography || showDisplayScale || showDockSection
+            showTheme || showTypography || showDisplayScale || showArtistSignatures || showDockSection || showWidgetsSection
         val anyAppearanceMatch = showCover || anyBelowCover
 
         // Pinned Live Preview (hidden during active search)
@@ -276,6 +329,8 @@ fun AppearanceSection(
         if (searchQuery.isNotBlank() && !anyAppearanceMatch) {
             SettingsSearchEmpty(query = searchQuery)
         } else {
+            val hasMainAppearanceGroup = showCover || anyBelowCover
+            if (hasMainAppearanceGroup) {
             // Single Unified Big Block for all Appearance Settings (duplicate small header removed)
             SettingsGroup(header = null, topSpacing = 14.dp) {
                 if (showCover) {
@@ -344,6 +399,38 @@ fun AppearanceSection(
                 // Custom Saves Subsection
                 SettingsSectionDivider(title = stringResource(R.string.custom_saves))
 
+                val syncPresetWithNowPlaying by AppSettings.syncPlayerPresetWithHome.collectAsStateWithLifecycle()
+                val activeNowPlayingPaletteId by AppSettings.activeNowPlayingPaletteId.collectAsStateWithLifecycle()
+                var editingNowPlayingPreset by remember { mutableStateOf(false) }
+                LaunchedEffect(syncPresetWithNowPlaying) {
+                    if (syncPresetWithNowPlaying) editingNowPlayingPreset = false
+                }
+
+                SettingsRow(
+                    icon = Icons.Rounded.Sync,
+                    title = stringResource(R.string.sync_preset_now_playing_title),
+                    subtitle = stringResource(R.string.sync_preset_now_playing_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = syncPresetWithNowPlaying,
+                            onCheckedChange = AppSettings::setSyncPlayerPresetWithHome,
+                        )
+                    },
+                    onClick = { AppSettings.setSyncPlayerPresetWithHome(!syncPresetWithNowPlaying) },
+                )
+
+                AnimatedVisibility(visible = !syncPresetWithNowPlaying) {
+                    SegmentedControl(
+                        options = listOf(
+                            stringResource(R.string.preset_target_home),
+                            stringResource(R.string.preset_target_now_playing),
+                        ),
+                        selectedIndex = if (editingNowPlayingPreset) 1 else 0,
+                        onSelect = { editingNowPlayingPreset = it == 1 },
+                        modifier = Modifier.padding(horizontal = ROW_INSET, vertical = 6.dp),
+                    )
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -391,6 +478,11 @@ fun AppearanceSection(
                         )
                     }
                 } else {
+                    val effectiveSelectedId = if (!syncPresetWithNowPlaying && editingNowPlayingPreset) {
+                        activeNowPlayingPaletteId
+                    } else {
+                        activeCustomPaletteId
+                    }
                     LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -398,8 +490,59 @@ fun AppearanceSection(
                         contentPadding = PaddingValues(horizontal = ROW_INSET),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        if (!syncPresetWithNowPlaying && editingNowPlayingPreset) {
+                            item(key = "now_playing_dynamic") {
+                                val isDynamic = activeNowPlayingPaletteId == null
+                                Column(
+                                    modifier = Modifier
+                                        .width(88.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            AppSettings.selectNowPlayingPalette(null)
+                                        }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .then(
+                                                if (isDynamic) {
+                                                    Modifier
+                                                        .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                                        .padding(3.dp)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isDynamic) Icons.Rounded.Check else Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.preset_dynamic_art),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (isDynamic) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                        color = if (isDynamic) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
                         items(customPalettes, key = { it.id }) { palette ->
-                            val isSelected = activeCustomPaletteId == palette.id
+                            val isSelected = effectiveSelectedId == palette.id
                             val primary = Color(palette.primaryHex)
                             val secondary = Color(palette.secondaryHex)
                             val bg = Color(palette.backgroundHex)
@@ -422,7 +565,11 @@ fun AppearanceSection(
                                         .combinedClickable(
                                             onClick = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                AppSettings.selectCustomPalette(palette.id)
+                                                if (!syncPresetWithNowPlaying && editingNowPlayingPreset) {
+                                                    AppSettings.selectNowPlayingPalette(palette.id)
+                                                } else {
+                                                    AppSettings.selectCustomPalette(palette.id)
+                                                }
                                             },
                                             onLongClick = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -598,33 +745,105 @@ fun AppearanceSection(
                 )
             }
 
+            // Artist Signatures
+            if (showArtistSignatures) {
+                if (showColorPalette || showTheme || showTypography || showDisplayScale) {
+                    SettingsSectionDivider(title = stringResource(R.string.artist_signatures))
+                }
+
+                SettingsRow(
+                    icon = Icons.Rounded.Edit,
+                    title = stringResource(R.string.artist_signatures),
+                    subtitle = stringResource(R.string.artist_signatures_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = signatureApiEnabled,
+                            onCheckedChange = AppSettings::setSignatureApiEnabled,
+                        )
+                    },
+                    onClick = { AppSettings.setSignatureApiEnabled(!signatureApiEnabled) },
+                )
+                RowDivider()
+                SettingsRow(
+                    icon = Icons.Rounded.Link,
+                    title = stringResource(R.string.artist_signatures_url),
+                    subtitle = signatureApiUrl.ifBlank { stringResource(R.string.artist_signatures_unconfigured) },
+                    onClick = onEditSignatureApi,
+                )
+            }
+
             // Dock Style, Liquid Glass & Dock Bar Customisation
             if (showDockSection) {
-                if (showColorPalette || showTheme || showTypography || showDisplayScale) {
+                if (showColorPalette || showTheme || showTypography || showDisplayScale || showArtistSignatures) {
                     SettingsSectionDivider(title = stringResource(R.string.dock_style_section))
                 }
 
-                if (showDockStyle) {
+                if (showSurfaceStyle) {
+                    val activeNowPlayingStyle = if (syncSurfaceStyleToNowPlaying) surfaceStyle else nowPlayingSurfaceStyle
+                    val anyLiquidLike = surfaceStyle.isLiquidLike || activeNowPlayingStyle.isLiquidLike
+                    val anyGlassV3 = surfaceStyle == SurfaceStyle.OPTICAL_GLASS_V3 ||
+                        activeNowPlayingStyle == SurfaceStyle.OPTICAL_GLASS_V3
+                    val anyFrost = surfaceStyle == SurfaceStyle.FROST ||
+                        activeNowPlayingStyle == SurfaceStyle.FROST ||
+                        (anyLiquidLike && !liquidGlassSupported)
+
+                    val surfaceStyleSubtitle = when {
+                        reduceDynamicBlur -> stringResource(R.string.surface_style_blur_reduced)
+                        surfaceStyle.isLiquidLike && !liquidGlassSupported ->
+                            stringResource(R.string.surface_style_unavailable)
+                        else -> surfaceStyle.localizedDescription()
+                    }
                     SettingsRow(
-                        icon = Icons.Rounded.ViewAgenda,
-                        title = stringResource(R.string.dock_style),
-                        subtitle = when (dockStyle) {
-                            DockStyle.NORMAL -> stringResource(R.string.dock_style_normal_desc)
-                            DockStyle.ADAPTIVE -> stringResource(R.string.dock_style_adaptive_desc)
-                            DockStyle.LIQUID -> stringResource(R.string.dock_style_liquid_desc)
-                        },
+                        icon = Icons.Rounded.WaterDrop,
+                        title = stringResource(R.string.surface_style),
+                        subtitle = surfaceStyleSubtitle,
                     )
-                    SegmentedControl(
-                        options = DockStyle.entries.map { it.localizedLabel() },
-                        selectedIndex = DockStyle.entries.indexOf(dockStyle),
+                    SurfaceStyleChipRow(
+                        options = SurfaceStyle.entries.map { it.localizedLabel() },
+                        selectedIndex = SurfaceStyle.entries.indexOf(surfaceStyle),
                         onSelect = { index ->
-                            AppSettings.setDockStyle(DockStyle.entries[index])
+                            AppSettings.setSurfaceStyle(SurfaceStyle.entries[index])
                         },
                         modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 10.dp),
                     )
 
+                    SettingsRow(
+                        icon = Icons.Rounded.Link,
+                        title = stringResource(R.string.surface_style_sync_now_playing),
+                        subtitle = stringResource(R.string.surface_style_sync_now_playing_desc),
+                        trailing = {
+                            IosSwitch(
+                                checked = syncSurfaceStyleToNowPlaying,
+                                onCheckedChange = AppSettings::setSyncSurfaceStyleToNowPlaying,
+                            )
+                        },
+                        onClick = { AppSettings.setSyncSurfaceStyleToNowPlaying(!syncSurfaceStyleToNowPlaying) },
+                    )
+
                     AnimatedVisibility(
-                        visible = dockStyle == DockStyle.ADAPTIVE && !reduceDynamicBlur,
+                        visible = !syncSurfaceStyleToNowPlaying,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            SettingsRow(
+                                icon = Icons.Rounded.Palette,
+                                title = stringResource(R.string.now_playing_surface_style),
+                                subtitle = nowPlayingSurfaceStyle.localizedDescription(),
+                            )
+                            SurfaceStyleChipRow(
+                                options = SurfaceStyle.entries.map { it.localizedLabel() },
+                                selectedIndex = SurfaceStyle.entries.indexOf(nowPlayingSurfaceStyle),
+                                onSelect = { index ->
+                                    AppSettings.setNowPlayingSurfaceStyle(SurfaceStyle.entries[index])
+                                },
+                                modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 10.dp),
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = anyLiquidLike && liquidGlassSupported && !reduceDynamicBlur,
                         enter = fadeIn() + expandVertically(),
                         exit = fadeOut() + shrinkVertically(),
                     ) {
@@ -632,68 +851,6 @@ fun AppearanceSection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = TEXT_INSET, end = ROW_INSET, top = 2.dp, bottom = 12.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text(
-                                        text = stringResource(R.string.adaptive_dock_blur),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.adaptive_dock_blur_subtitle),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Text(
-                                    text = "${(adaptiveDockBlurIntensity * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            ChordPlaySlider(
-                                value = adaptiveDockBlurIntensity,
-                                onValueChange = AppSettings::setAdaptiveDockBlurIntensity,
-                                valueRange = 0f..1f,
-                            )
-                        }
-                    }
-
-                    val liquidGlassTitle = stringResource(R.string.liquid_glass)
-                    SettingsRow(
-                        icon = Icons.Rounded.WaterDrop,
-                        title = liquidGlassTitle,
-                        subtitle = stringResource(
-                            if (liquidGlassSupported) R.string.liquid_glass_subtitle
-                            else R.string.liquid_glass_unavailable,
-                        ),
-                        enabled = liquidGlassSupported,
-                        trailing = {
-                            IosSwitch(
-                                checked = liquidGlass,
-                                onCheckedChange = AppSettings::setLiquidGlass,
-                                enabled = liquidGlassSupported,
-                            )
-                        },
-                        onClick = { AppSettings.setLiquidGlass(!liquidGlass) },
-                    )
-
-                    AnimatedVisibility(
-                        visible = (liquidGlass || dockStyle == DockStyle.LIQUID) && liquidGlassSupported,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = TEXT_INSET, end = ROW_INSET, top = 4.dp, bottom = 12.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -719,6 +876,145 @@ fun AppearanceSection(
                             )
                         }
                     }
+
+                    AnimatedVisibility(
+                        visible = anyGlassV3 && liquidGlassSupported && !reduceDynamicBlur,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = TEXT_INSET, end = ROW_INSET, top = 2.dp, bottom = 12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.glass_depth),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.glass_depth_subtitle),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    text = "${(opticalGlassV3Depth * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            ChordPlaySlider(
+                                value = opticalGlassV3Depth,
+                                onValueChange = AppSettings::setOpticalGlassV3Depth,
+                                valueRange = 0f..1f,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Blur Strength",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "0% crystal clear lens to 100% frosted glass",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    text = "${(opticalGlassV3Blur * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            ChordPlaySlider(
+                                value = opticalGlassV3Blur,
+                                onValueChange = AppSettings::setOpticalGlassV3Blur,
+                                valueRange = 0f..1f,
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = anyFrost && !reduceDynamicBlur,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = TEXT_INSET, end = ROW_INSET, top = 2.dp, bottom = 12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.frost_blur_intensity),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.frost_blur_intensity_subtitle),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    text = "${(adaptiveDockBlurIntensity * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            ChordPlaySlider(
+                                value = adaptiveDockBlurIntensity,
+                                onValueChange = AppSettings::setAdaptiveDockBlurIntensity,
+                                valueRange = 0f..1f,
+                            )
+                        }
+                    }
+                }
+
+                if (showDockStyle) {
+                    if (showSurfaceStyle) RowDivider()
+                    SettingsRow(
+                        icon = Icons.Rounded.ViewAgenda,
+                        title = stringResource(R.string.dock_style),
+                        subtitle = when (dockStyle) {
+                            DockStyle.NORMAL -> stringResource(R.string.dock_style_normal_desc)
+                            DockStyle.ADAPTIVE -> stringResource(R.string.dock_style_adaptive_desc)
+                            DockStyle.LIQUID -> stringResource(R.string.dock_style_liquid_desc)
+                        },
+                    )
+                    SegmentedControl(
+                        options = DockStyle.entries.map { it.localizedLabel() },
+                        selectedIndex = DockStyle.entries.indexOf(dockStyle),
+                        disabled = if (!liquidGlassSupported) setOf(DockStyle.entries.indexOf(DockStyle.LIQUID)) else emptySet(),
+                        onSelect = { index ->
+                            AppSettings.setDockStyle(DockStyle.entries[index])
+                        },
+                        modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 10.dp),
+                    )
                 }
 
                 if (showNavTabs) {
@@ -761,9 +1057,31 @@ fun AppearanceSection(
                         )
                     }
                 }
+                if (showWidgetsSection) {
+                    if (showDockStyle || showNavTabs || showKeepScreenOn) RowDivider()
+                    SettingsRow(
+                        icon = Icons.Rounded.GridView,
+                        title = "Speed Dial widget style",
+                        subtitle = when (speedDialWidgetStyle) {
+                            SpeedDialWidgetStyle.FROSTED_GLASS -> "Translucent frosted glass over your wallpaper"
+                            SpeedDialWidgetStyle.DYNAMIC_WALLPAPER -> "Tinted from your system wallpaper palette"
+                            SpeedDialWidgetStyle.ARTWORK -> "Feathered glow from the current track artwork"
+                        },
+                    )
+                    SegmentedControl(
+                        options = SpeedDialWidgetStyle.entries.map { it.label },
+                        selectedIndex = SpeedDialWidgetStyle.entries.indexOf(speedDialWidgetStyle).coerceAtLeast(0),
+                        onSelect = { index ->
+                            AppSettings.setSpeedDialWidgetStyle(SpeedDialWidgetStyle.entries[index])
+                            SpeedDialWidget.refresh(context)
+                        },
+                        modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
+                    )
+                }
+            }
+            }
             }
         }
-    }
     }
 
     if (showNavTabsDialog) {

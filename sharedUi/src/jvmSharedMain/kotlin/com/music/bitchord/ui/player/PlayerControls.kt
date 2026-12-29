@@ -94,6 +94,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -106,6 +107,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Color
@@ -113,6 +115,8 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.jetbrains.compose.resources.painterResource
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -132,6 +136,7 @@ import com.music.bitchord.ui.icons.BitChordIcons
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.listentogether.PartyMember
+import com.music.bitchord.data.settings.ProgressBarStyle
 import com.music.bitchord.data.settings.TrackAnalysisState
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.model.Song
@@ -468,10 +473,12 @@ internal fun TransportRow(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     compact: Boolean = false,
+    canvasMiniProgress: () -> Float = { 0f },
 ) {
-    val playSize = if (compact) 58.dp else 74.dp
-    val playTouch = if (compact) 76.dp else 92.dp
-    val skipSize = if (compact) 44.dp else PLAYER_SKIP_ICON_SIZE
+    val mini = canvasMiniProgress().coerceIn(0f, 1f)
+    val playSize = androidx.compose.ui.unit.lerp(if (compact) 58.dp else 74.dp, 52.dp, mini)
+    val playTouch = androidx.compose.ui.unit.lerp(if (compact) 76.dp else 92.dp, 64.dp, mini)
+    val skipSize = androidx.compose.ui.unit.lerp(if (compact) 44.dp else PLAYER_SKIP_ICON_SIZE, 36.dp, mini)
     Row(
         modifier = Modifier.fillMaxWidth(),
         // SpaceAround, not SpaceEvenly: the outer margins take half a gap, so
@@ -506,6 +513,7 @@ internal fun TransportRow(
                 size = playSize,
                 touchSize = playTouch,
                 onClick = onPlayPause,
+                onLongClick = { rect -> PlayFx.openWindow(rect) },
                 haptic = if (isPlaying) Haptic.Pause else Haptic.Resume,
             )
         }
@@ -553,6 +561,7 @@ internal fun VolumeRow(
             onValueChangeFinished = onValueChangeFinished,
             idleHeight = 6.dp,
             activeHeight = 10.dp,
+            styleOverride = ProgressBarStyle.PLAIN,
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(10.dp))
@@ -772,9 +781,9 @@ internal fun PlayerActionRow(
     }
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val widestCenter = maxOf(pillWidth(3), PIPELINE_PILL_WIDTH)
-        val widestRow = BOTTOM_TOUCH_SIZE * 2 + widestCenter
-        val edgeInset = ((maxWidth - widestRow) / 4).coerceAtLeast(0.dp)
+        // Match ChordPlayTransportDeck's 4.dp horizontal edge padding so Lyrics sits
+        // directly beneath Shuffle and Queue sits directly beneath Repeat (both 48.dp touch boxes).
+        val edgeInset = 4.dp
         val liftedAccents = palette?.let { rememberLiftedArtworkAccents(it) }
         val primaryAccent = liftedAccents?.primary ?: Color(0xFFFF6D5A)
         val secondaryAccent = liftedAccents?.highlight ?: primaryAccent
@@ -1032,6 +1041,7 @@ internal fun PlayerActionRow(
                                 rightInteractionSource = pillRightInteraction,
                                 focalBias = pillFocalBias,
                                 highlightBoost = pillGlowBoost,
+                                insideContainer = false,
                             )
                         } else {
                             OutputPartyPill(
@@ -1243,6 +1253,7 @@ internal fun CircleGlyph(
  * never on the [Icon] — clipping the icon itself shaves the corners off wide
  * glyphs like fast-forward and the queue list.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TransportGlyph(
     icon: DrawableResource,
@@ -1250,12 +1261,14 @@ private fun TransportGlyph(
     size: androidx.compose.ui.unit.Dp,
     touchSize: androidx.compose.ui.unit.Dp = size,
     onClick: () -> Unit,
+    onLongClick: ((Rect?) -> Unit)? = null,
     enabled: Boolean = true,
     haptic: Haptic = Haptic.Tap,
     /** Vertical squash of the glyph alone; its width and touch box are untouched. */
     heightScale: Float = 1f,
 ) {
     val haptics = rememberHaptics()
+    var anchorRect by remember { mutableStateOf<Rect?>(null) }
     // Faded rather than hidden: the row keeps its shape at the ends of a queue.
     val alpha by animateFloatAsState(
         targetValue = if (enabled) 1f else 0.3f,
@@ -1264,14 +1277,33 @@ private fun TransportGlyph(
     Box(
         modifier = Modifier
             .size(touchSize)
-            .clickable(
+            .then(
+                if (onLongClick != null) {
+                    Modifier.onGloballyPositioned { c ->
+                        if (c.isAttached) {
+                            val origin = c.positionOnScreen()
+                            anchorRect = Rect(origin.x, origin.y, origin.x + c.size.width, origin.y + c.size.height)
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 enabled = enabled,
-            ) {
-                haptics.play(haptic)
-                onClick()
-            },
+                onClick = {
+                    haptics.play(haptic)
+                    onClick()
+                },
+                onLongClick = onLongClick?.let { longAction ->
+                    {
+                        haptics.play(Haptic.Expand)
+                        longAction(anchorRect)
+                    }
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -1383,11 +1415,7 @@ private fun Pill(
         Modifier
     }
     val surfaceModifier = if (liquidGlassSurface != null) {
-        Modifier
-            .clip(CircleShape)
-            .then(hazeMod)
-            .then(liquidGlassSurface)
-            .background(accentColor?.copy(alpha = 0.08f) ?: Color.White.copy(alpha = 0.05f))
+        liquidGlassSurface
     } else {
         Modifier
             .clip(CircleShape)
@@ -1740,6 +1768,7 @@ private fun BottomGlyph(
     glyphScaleY: Float = 1f,
     glyphOffsetYDp: Float = 0f,
     reduceAnimation: Boolean = false,
+    insideContainer: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     val lastTap = remember { mutableLongStateOf(-tapWindowMs) }
@@ -1798,7 +1827,17 @@ private fun BottomGlyph(
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        if (activeGlow > 0.02f || effectiveWave > 0.02f || pressGlow > 0.02f) {
+        val glyphGlassMod = if (!insideContainer) {
+            PlayerPlatform.host.playerControlGlassModifier(
+                shape = CircleShape,
+                accentColor = accentColor ?: primaryGlow,
+                showBorder = true,
+                active = highlighted,
+            )
+        } else {
+            null
+        }
+        if (glyphGlassMod == null && (activeGlow > 0.02f || effectiveWave > 0.02f || pressGlow > 0.02f)) {
             Box(
                 modifier = Modifier
                     .size(52.dp)
@@ -1821,7 +1860,7 @@ private fun BottomGlyph(
             )
         }
 
-        // Pure borderless translucent frosted glass droplet (40.dp inside 48.dp hit box)
+        // Standalone circular optical glass droplet (40.dp inside 48.dp hit box)
         val dropletIdleAlpha = 0.072f * (1f - activeGlow.coerceIn(0f, 1f))
         Box(
             modifier = Modifier
@@ -1830,15 +1869,31 @@ private fun BottomGlyph(
                     scaleX = dropletScaleX
                     scaleY = dropletScaleY
                 }
-                .clip(CircleShape)
-                .background(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = (dropletIdleAlpha + 0.23f * dropletGlow).coerceIn(0f, 0.44f)),
-                            primaryGlow.copy(alpha = (0.04f + 0.32f * dropletGlow).coerceIn(0f, 0.48f)),
-                            Color.White.copy(alpha = (0.025f + 0.09f * dropletGlow).coerceIn(0f, 0.22f)),
-                        ),
-                    ),
+                .then(
+                    when {
+                        insideContainer -> Modifier
+                            .clip(CircleShape)
+                            .background(
+                                color = if (highlighted || pressGlow > 0.05f || effectiveWave > 0.05f) {
+                                    primaryGlow.copy(alpha = (0.34f * activeGlow + 0.16f * pressGlow + 0.14f * effectiveWave).coerceIn(0f, 0.44f))
+                                } else {
+                                    Color.Transparent
+                                },
+                                shape = CircleShape,
+                            )
+                        glyphGlassMod != null -> glyphGlassMod
+                        else -> Modifier
+                            .clip(CircleShape)
+                            .background(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = (dropletIdleAlpha + 0.23f * dropletGlow).coerceIn(0f, 0.44f)),
+                                        primaryGlow.copy(alpha = (0.04f + 0.32f * dropletGlow).coerceIn(0f, 0.48f)),
+                                        Color.White.copy(alpha = (0.025f + 0.09f * dropletGlow).coerceIn(0f, 0.22f)),
+                                    ),
+                                ),
+                            )
+                    },
                 ),
             contentAlignment = Alignment.Center,
         ) {

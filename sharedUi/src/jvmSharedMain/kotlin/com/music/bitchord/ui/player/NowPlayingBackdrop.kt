@@ -56,8 +56,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +107,7 @@ internal fun BoxScope.PortraitBackdrop(
     liftFrom: () -> Dp,
     fullArtworkBlur: @Composable (Modifier) -> Unit,
     playerHaze: HazeState,
+    backdropLayer: GraphicsLayer? = null,
 ) {
     val animSpeed by PlayerSettings.playerAnimationSpeed.collectAsStateWithLifecycle()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
@@ -128,42 +132,55 @@ internal fun BoxScope.PortraitBackdrop(
     val nocturneAlpha: () -> Float = { (1f - panelProgress()).coerceIn(0f, 1f) }
     val nocturneDrawn by remember { derivedStateOf { nocturneAlpha() > 0.001f } }
 
-    if (legacyMesh && !canvasFirstPortrait && !tablet && !spotifyCanvasPresentation) {
-        LegacyMeshBackdrop(
-            imageUrl = imageUrl,
-            liveFrames = meshLiveFrames,
-            trackKey = trackKey,
-            modifier = if (reduceDynamicBlur) Modifier else Modifier.hazeSource(playerHaze, zIndex = 0f),
-        )
-    } else if (!tablet && !spotifyCanvasPresentation) {
-        PlayerMeshBackdrop(
-            trackKey = trackKey,
-            imageUrl = imageUrl,
-            artPx = artPx,
-            liveFrames = meshLiveFrames,
-            seam = seam,
-            lift = lift,
-            liftFrom = liftFrom,
-            modifier = if (reduceDynamicBlur) Modifier else Modifier.hazeSource(playerHaze, zIndex = 0f),
-        )
+    val recordMod = if (backdropLayer == null) {
+        Modifier.fillMaxSize()
+    } else {
+        Modifier
+            .fillMaxSize()
+            .drawWithContent {
+                backdropLayer.record { this@drawWithContent.drawContent() }
+                drawLayer(backdropLayer)
+            }
     }
-    if (blurDrawn || tablet) {
-        fullArtworkBlur(
-            Modifier
-                .fillMaxSize()
-                .then(if (reduceDynamicBlur) Modifier else Modifier.hazeSource(playerHaze, zIndex = 1f))
-                .graphicsLayer { alpha = if (tablet) 1f else fullArtworkBackdropAlpha() },
-        )
-    }
-    if (isWavePlay && nocturneDrawn && !spotifyCanvasPresentation) {
-        SynesthesiaNocturneOverlay(
-            palette = synesthesiaPalette,
-            isPlaying = isPlaying,
-            reduceAnimation = reduceAnimation || disableInfiniteLoops,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = nocturneAlpha() },
-        )
+
+    Box(modifier = recordMod) {
+        if (legacyMesh && !canvasFirstPortrait && !tablet && !spotifyCanvasPresentation) {
+            LegacyMeshBackdrop(
+                imageUrl = imageUrl,
+                liveFrames = meshLiveFrames,
+                trackKey = trackKey,
+                modifier = if (reduceDynamicBlur) Modifier else Modifier.hazeSource(playerHaze, zIndex = 0f),
+            )
+        } else if (!tablet && !spotifyCanvasPresentation) {
+            PlayerMeshBackdrop(
+                trackKey = trackKey,
+                imageUrl = imageUrl,
+                artPx = artPx,
+                liveFrames = meshLiveFrames,
+                seam = seam,
+                lift = lift,
+                liftFrom = liftFrom,
+                modifier = if (reduceDynamicBlur) Modifier else Modifier.hazeSource(playerHaze, zIndex = 0f),
+            )
+        }
+        if (blurDrawn || tablet) {
+            fullArtworkBlur(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (reduceDynamicBlur) Modifier else Modifier.hazeSource(playerHaze, zIndex = 1f))
+                    .graphicsLayer { alpha = if (tablet) 1f else fullArtworkBackdropAlpha() },
+            )
+        }
+        if (isWavePlay && nocturneDrawn && !spotifyCanvasPresentation) {
+            SynesthesiaNocturneOverlay(
+                palette = synesthesiaPalette,
+                isPlaying = isPlaying,
+                reduceAnimation = reduceAnimation || disableInfiniteLoops,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = nocturneAlpha() },
+            )
+        }
     }
 }
 
@@ -245,6 +262,7 @@ internal fun CanvasLyricPill(
     trackKey: String,
     playhead: LyricPlayhead,
     isPlaying: Boolean,
+    durationMs: Long,
     lyricsUnavailable: Boolean,
     loadingText: String,
     onClick: () -> Unit,
@@ -304,7 +322,7 @@ internal fun CanvasLyricPill(
             contentAlignment = Alignment.Center,
         ) {
             AnimatedContent(
-                targetState = Triple(index, activeText, isInstrumental),
+                targetState = Triple(index, current, isInstrumental),
                 transitionSpec = {
                     val duration = if (reduceAnimation) 0 else 320
                     if (reduceAnimation) {
@@ -331,7 +349,7 @@ internal fun CanvasLyricPill(
                     }
                 },
                 label = "CanvasLyricPillTransition",
-            ) { (_, text, isInst) ->
+            ) { (itemIndex, lineItem, isInst) ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
@@ -345,15 +363,71 @@ internal fun CanvasLyricPill(
                         )
                         Spacer(Modifier.width(6.dp))
                     }
-                    Text(
-                        text = text,
+                    val pillStyle = MaterialTheme.typography.labelLarge.copy(
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White.copy(alpha = 0.95f),
                         textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
+                    val swept = lineItem?.takeIf { !isInst && it.isWordSynced }
+                    val nextStartMs = lines.getOrNull(itemIndex + 1)?.timeMs
+                    val itemEndMs = nextStartMs ?: maxOf(durationMs, lineItem?.endMs ?: 0L, lineItem?.timeMs ?: 0L)
+                    if (swept != null) {
+                        var wordBounds by remember(swept) { mutableStateOf<List<WordSpanBounds>>(emptyList()) }
+                        MarqueeLyricViewport(
+                            offsetPx = { textW, viewW ->
+                                computeWordSyncedMarqueeOffset(
+                                    nowMs = clock.longValue,
+                                    words = wordBounds,
+                                    textWidthPx = textW,
+                                    viewportWidthPx = viewW,
+                                )
+                            },
+                            reduceAnimation = reduceAnimation,
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            SweptLyricLine(
+                                line = swept,
+                                clock = clock,
+                                style = pillStyle,
+                                dimAlpha = 0.55f,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Visible,
+                                onTextLayout = { wordBounds = buildWordSpanBounds(swept, it) },
+                                rise = false,
+                            )
+                        }
+                    } else if (!isInst && isSynced && lineItem != null) {
+                        MarqueeLyricViewport(
+                            offsetPx = { textW, viewW ->
+                                computeLineSyncedMarqueeOffset(
+                                    nowMs = clock.longValue,
+                                    lineStartMs = lineItem.timeMs,
+                                    lineEndMs = itemEndMs,
+                                    textWidthPx = textW,
+                                    viewportWidthPx = viewW,
+                                )
+                            },
+                            reduceAnimation = reduceAnimation,
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = lineItem.text,
+                                style = pillStyle,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Visible,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = if (isInst) activeText else (lineItem?.text ?: activeText),
+                            style = pillStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -370,12 +444,14 @@ internal fun CanvasLyricStrip(
     trackKey: String,
     playhead: LyricPlayhead,
     isPlaying: Boolean,
+    durationMs: Long,
     lyricsUnavailable: Boolean,
     loadingText: String,
     titleStart: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
     val isSynced = remember(lines) { lines.any { it.timeMs > 0L } }
     val clock = rememberLyricClock(trackKey, playhead, isPlaying)
     val index by remember(lines) {
@@ -420,40 +496,77 @@ internal fun CanvasLyricStrip(
             },
             modifier = Modifier.weight(1f, fill = false),
             label = "CanvasLyricStripTransition",
-        ) { (_, lineItem, isInst) ->
-            Row(verticalAlignment = Alignment.Top) {
+        ) { (itemIndex, lineItem, isInst) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isInst) {
                     Icon(
                         imageVector = BitChordIcons.MusicNote,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(15.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                 }
+                val stripStyle = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
                 val swept = lineItem?.takeIf { !isInst && it.isWordSynced }
+                val nextStartMs = lines.getOrNull(itemIndex + 1)?.timeMs
+                val itemEndMs = nextStartMs ?: maxOf(durationMs, lineItem?.endMs ?: 0L, lineItem?.timeMs ?: 0L)
                 if (swept != null) {
-                    SweptLyricLine(
-                        line = swept,
-                        clock = clock,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                        ),
-                        dimAlpha = 0.55f,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        rise = false,
-                    )
+                    var wordBounds by remember(swept) { mutableStateOf<List<WordSpanBounds>>(emptyList()) }
+                    MarqueeLyricViewport(
+                        offsetPx = { textW, viewW ->
+                            computeWordSyncedMarqueeOffset(
+                                nowMs = clock.longValue,
+                                words = wordBounds,
+                                textWidthPx = textW,
+                                viewportWidthPx = viewW,
+                            )
+                        },
+                        reduceAnimation = reduceAnimation,
+                    ) {
+                        SweptLyricLine(
+                            line = swept,
+                            clock = clock,
+                            style = stripStyle,
+                            dimAlpha = 0.55f,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible,
+                            onTextLayout = { wordBounds = buildWordSpanBounds(swept, it) },
+                            rise = false,
+                        )
+                    }
+                } else if (!isInst && isSynced && lineItem != null) {
+                    MarqueeLyricViewport(
+                        offsetPx = { textW, viewW ->
+                            computeLineSyncedMarqueeOffset(
+                                nowMs = clock.longValue,
+                                lineStartMs = lineItem.timeMs,
+                                lineEndMs = itemEndMs,
+                                textWidthPx = textW,
+                                viewportWidthPx = viewW,
+                            )
+                        },
+                        reduceAnimation = reduceAnimation,
+                    ) {
+                        Text(
+                            text = lineItem.text,
+                            style = stripStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible,
+                        )
+                    }
                 } else {
                     Text(
                         text = if (isInst) activeText else (lineItem?.text ?: activeText),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isInst) Color.White.copy(alpha = 0.75f) else Color.White,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

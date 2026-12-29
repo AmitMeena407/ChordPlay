@@ -11,6 +11,15 @@
  */
 package com.music.bitchord.ui.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -30,6 +39,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -42,6 +53,7 @@ import com.music.bitchord.data.playalong.ChordAnalysisState
 import com.music.bitchord.data.playalong.GuitarTuning
 import com.music.bitchord.data.settings.LastPlayerScreen
 import com.music.bitchord.playback.PlaybackPosition
+import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
 
 /**
@@ -55,6 +67,7 @@ internal class PlayerPanelState(restored: LastPlayerScreen) {
     var playAlongOpen by mutableStateOf(restored == LastPlayerScreen.PLAY_ALONG)
 
     val queueSlide: MutableFloatState = mutableFloatStateOf(0f)
+    var queueOwnsRestCollapse by mutableStateOf(restored == LastPlayerScreen.QUEUE)
 
     var lyricsScrolling by mutableStateOf(false)
     var queueScrolling by mutableStateOf(false)
@@ -72,6 +85,7 @@ internal class PlayerPanelState(restored: LastPlayerScreen) {
         lyricsOpen = true
         playAlongOpen = false
         queueOpen = false
+        queueOwnsRestCollapse = false
     }
     val closeLyrics: () -> Unit = {
         lyricsControlsOpen = false
@@ -84,6 +98,7 @@ internal class PlayerPanelState(restored: LastPlayerScreen) {
         playAlongOpen = true
         closeLyrics()
         queueOpen = false
+        queueOwnsRestCollapse = false
     }
     val closePlayAlong: () -> Unit = {
         playAlongOpen = false
@@ -94,7 +109,10 @@ internal class PlayerPanelState(restored: LastPlayerScreen) {
     val toggleQueue: () -> Unit = {
         val opening = !queueOpen
         if (opening && (lyricsOpen || playAlongOpen)) queueSlide.floatValue = 1f
-        if (opening) queueControlsOpen = true
+        if (opening) {
+            queueControlsOpen = true
+            queueOwnsRestCollapse = true
+        }
         queueOpen = opening
         if (opening) {
             closeLyrics()
@@ -116,8 +134,9 @@ internal class PlayerPanelState(restored: LastPlayerScreen) {
 internal class PlayerCollapse(panels: PlayerPanelState, animated: State<Float>) {
     val p: () -> Float = {
         val queueOwnsCollapse = !panels.lyricsOpen && !panels.playAlongOpen &&
-            (panels.queueOpen || panels.queueDragging || panels.queueSlide.floatValue > 0.001f)
-        if (queueOwnsCollapse) panels.queueSlide.floatValue else animated.value
+            (panels.queueOpen || panels.queueDragging || panels.queueOwnsRestCollapse)
+        val raw = if (queueOwnsCollapse) panels.queueSlide.floatValue else animated.value
+        raw.coerceIn(0f, 1f)
     }
     val started by derivedStateOf { p() > 0f }
     val atRest by derivedStateOf { p() == 0f }
@@ -128,6 +147,26 @@ internal class PlayerCollapse(panels: PlayerPanelState, animated: State<Float>) 
     val queueShowing by derivedStateOf { panels.queueSlide.floatValue > 0.01f }
 }
 
+private val PANEL_MORPH_OFFSET_Y = 44.dp
+private val PANEL_MORPH_ORIGIN = TransformOrigin(0.5f, 0.72f)
+
+private fun GraphicsLayerScope.applyPanelReveal(rawReveal: Float) {
+    val r = rawReveal.coerceIn(0f, 1f)
+    alpha = r
+    translationY = (1f - r) * PANEL_MORPH_OFFSET_Y.toPx()
+    val scale = 0.96f + 0.04f * r
+    scaleX = scale
+    scaleY = scale
+    transformOrigin = PANEL_MORPH_ORIGIN
+}
+
+private fun GraphicsLayerScope.resetHiddenPanelLayer() {
+    alpha = 0f
+    translationY = 0f
+    scaleX = 1f
+    scaleY = 1f
+}
+
 /**
  * The full lyrics panel of the portrait player, with its translation,
  * romanisation and share controls.
@@ -135,7 +174,7 @@ internal class PlayerCollapse(panels: PlayerPanelState, animated: State<Float>) 
 @Composable
 internal fun BoxScope.PortraitLyricsPane(
     visible: Boolean,
-    fade: () -> Float,
+    reveal: () -> Float,
     panels: PlayerPanelState,
     lyrics: List<LyricLine>?,
     lyricsTranslation: LyricsTranslationUi,
@@ -147,17 +186,24 @@ internal fun BoxScope.PortraitLyricsPane(
     onSeekToLine: (Long) -> Unit,
     canPick: Boolean,
     lyricPicker: LyricsPicker,
+    hazeState: HazeState? = null,
+    palette: MeshPalette? = null,
+    reduceAnimation: Boolean = false,
+    reduceDynamicBlur: Boolean = false,
+    active: Boolean = visible,
 ) {
     LyricsTranslationMotion(
         trigger = lyricsTranslation.transition,
         reduceMotion = lyricsTranslation.reduceMotion,
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 60.dp)
+            .padding(top = 68.dp)
             .offset {
                 if (visible) IntOffset.Zero else IntOffset(100_000, 0)
             }
-            .graphicsLayer { alpha = if (visible) fade() else 0f },
+            .graphicsLayer {
+                if (visible) applyPanelReveal(reveal()) else resetHiddenPanelLayer()
+            },
     ) { particleProgress ->
         LyricsPanel(
             lines = lyrics.orEmpty(),
@@ -166,7 +212,7 @@ internal fun BoxScope.PortraitLyricsPane(
             playhead = lyricsPlayhead,
             looking = !lyricsUnavailable,
             isPlaying = isPlaying && position.advancing,
-            active = visible,
+            active = active,
             onSeekToLine = onSeekToLine,
             controlsOpen = panels.lyricsControlsOpen,
             onRevealControls = { panels.lyricsControlsOpen = true },
@@ -182,12 +228,40 @@ internal fun BoxScope.PortraitLyricsPane(
         )
     }
 
-    if (panels.lyricsOpen && lyricPicker.picking) {
+    AnimatedVisibility(
+        visible = panels.lyricsOpen && lyricPicker.picking,
+        modifier = Modifier.align(Alignment.BottomCenter),
+        enter = if (reduceAnimation) {
+            fadeIn(tween(120))
+        } else {
+            slideInVertically(
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
+                initialOffsetY = { it / 2 },
+            ) + fadeIn(tween(160)) + scaleIn(
+                initialScale = 0.94f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
+            )
+        },
+        exit = if (reduceAnimation) {
+            fadeOut(tween(100))
+        } else {
+            slideOutVertically(
+                animationSpec = tween(160),
+                targetOffsetY = { it / 2 },
+            ) + fadeOut(tween(140)) + scaleOut(
+                targetScale = 0.94f,
+                animationSpec = tween(140),
+            )
+        },
+    ) {
         LyricsPickBar(
             shareEnabled = lyricPicker.picks.isNotEmpty() && !lyricPicker.overBudget,
             onCancel = lyricPicker.cancel,
             onShare = lyricPicker.share,
-            modifier = Modifier.align(Alignment.BottomCenter),
+            hazeState = hazeState,
+            palette = palette,
+            reduceAnimation = reduceAnimation,
+            reduceDynamicBlur = reduceDynamicBlur,
         )
     }
 }
@@ -198,7 +272,7 @@ internal fun BoxScope.PortraitLyricsPane(
 @Composable
 internal fun PortraitQueuePane(
     visible: Boolean,
-    fade: () -> Float,
+    reveal: () -> Float,
     panels: PlayerPanelState,
     queue: List<Song>,
     queueIndex: Int,
@@ -214,22 +288,20 @@ internal fun PortraitQueuePane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 60.dp)
-            .offset {
-                if (visible) IntOffset.Zero else IntOffset(100_000, 0)
-            }
+            .padding(top = 68.dp)
             .graphicsLayer {
-                alpha = if (!visible) {
-                    0f
+                if (!visible) {
+                    resetHiddenPanelLayer()
+                    translationX = 100_000f
                 } else if (panels.queueDragging) {
-                    ((panels.queueSlide.floatValue - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                    translationX = 0f
+                    alpha = ((panels.queueSlide.floatValue - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                    translationY = (1f - panels.queueSlide.floatValue) * 26.dp.toPx()
+                    scaleX = 1f
+                    scaleY = 1f
                 } else {
-                    fade()
-                }
-                translationY = if (visible) {
-                    (1f - panels.queueSlide.floatValue) * 26.dp.toPx()
-                } else {
-                    0f
+                    translationX = 0f
+                    applyPanelReveal(reveal())
                 }
             },
     ) {
@@ -266,7 +338,7 @@ internal fun PortraitQueuePane(
 @Composable
 internal fun PortraitPlayAlongPane(
     visible: Boolean,
-    fade: () -> Float,
+    reveal: () -> Float,
     analysisState: ChordAnalysisState,
     session: PlayAlongSessionState,
     tuning: GuitarTuning,
@@ -291,11 +363,13 @@ internal fun PortraitPlayAlongPane(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 60.dp)
+            .padding(top = 68.dp)
             .offset {
                 if (visible) IntOffset.Zero else IntOffset(100_000, 0)
             }
-            .graphicsLayer { alpha = if (visible) fade() else 0f }
+            .graphicsLayer {
+                if (visible) applyPanelReveal(reveal()) else resetHiddenPanelLayer()
+            }
             .pointerInput(visible, onClose) {
                 if (!visible) return@pointerInput
                 var totalDrag = 0f

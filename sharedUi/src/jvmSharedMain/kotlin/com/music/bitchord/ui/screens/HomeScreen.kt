@@ -13,6 +13,8 @@ package com.music.bitchord.ui.screens
 
 import com.music.bitchord.ui.components.contextClick
 import com.music.bitchord.ui.components.AnimatedDiya
+import com.music.bitchord.ui.components.immediateTapDuringFling
+import com.music.bitchord.ui.components.rememberImmediateTapGuard
 import com.music.bitchord.ui.utils.FestivalTheme
 import com.music.bitchord.ui.AppUi
 import com.music.bitchord.sharedui.resources.*
@@ -47,6 +49,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import com.music.bitchord.ui.components.ShelfRow
 import androidx.compose.foundation.lazy.items
@@ -71,9 +75,15 @@ import com.music.bitchord.ui.components.SmoothCornerShape
 import com.music.bitchord.ui.components.press3D
 import com.music.bitchord.ui.components.SpeedDialSectionHeader
 import com.music.bitchord.ui.components.MoodFilterChips
+import com.music.bitchord.ui.theme.LocalSeasonalTheme
+import com.music.bitchord.ui.theme.SeasonalTheme
 import com.music.bitchord.ui.components.YourSpacePinBadge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -97,6 +107,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
@@ -117,6 +128,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.ThumbUp
 import com.music.bitchord.ui.icons.BitChordIcons
 import coil3.compose.AsyncImage
+import com.music.bitchord.data.mixes.MixesDialEngine
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.HomeFeedEntry
@@ -238,6 +250,9 @@ fun HomeScreen(
     userName: String? = null,
     externalBrandLockup: Boolean = false,
     brandCollapseProgress: Float = 0f,
+    selectedHomeMood: HomeMood? = null,
+    moodFeedState: UiState<List<HomeShelf>>? = null,
+    onSelectHomeMood: ((HomeMood) -> Unit)? = null,
 ) {
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
     val designStyle by AppUi.host.appDesignStyle.collectAsStateWithLifecycle()
@@ -251,9 +266,44 @@ fun HomeScreen(
     val homeMelodyVisible by AppUi.host.homeMelodyVisible.collectAsStateWithLifecycle()
     val homeReplayVisible by AppUi.host.homeReplayVisible.collectAsStateWithLifecycle()
     val hideHomeVideos by AppUi.host.hideHomeVideos.collectAsStateWithLifecycle()
-    val reduceAnimation by PlayerPlatform.host.settings.reduceAnimation.collectAsStateWithLifecycle()
+    val isWinterTheme = LocalSeasonalTheme.current == SeasonalTheme.WINTER
+    val reduceAnimation by AppUi.host.reduceAnimation.collectAsStateWithLifecycle()
     val disableInfiniteLoops by PlayerPlatform.host.settings.disableInfiniteLoops.collectAsStateWithLifecycle()
-    var selectedMood by remember { mutableStateOf(HomeMood.ALL) }
+    val irisSettled by AppUi.host.launchIrisSettled.collectAsStateWithLifecycle()
+    val chipWave = remember { Animatable(if (irisSettled || reduceAnimation) 1f else 0f) }
+    val feedWave = remember { Animatable(if (irisSettled || reduceAnimation) 1f else 0f) }
+    var revealSettled by remember { mutableStateOf(irisSettled || reduceAnimation) }
+    LaunchedEffect(irisSettled, reduceAnimation) {
+        if (reduceAnimation) {
+            chipWave.snapTo(1f)
+            feedWave.snapTo(1f)
+            revealSettled = true
+        } else if (irisSettled) {
+            if (chipWave.value < 1f || feedWave.value < 1f) {
+                coroutineScope {
+                    launch {
+                        chipWave.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                        )
+                    }
+                    launch {
+                        delay(55L)
+                        feedWave.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                        )
+                    }
+                }
+            }
+            revealSettled = true
+        }
+    }
+    var localSelectedMood by remember { mutableStateOf(HomeMood.ALL) }
+    val selectedMood = selectedHomeMood ?: localSelectedMood
+    val isMoodFeedActive = designStyle == AppDesignStyle.CHORDPLAY && selectedMood != HomeMood.ALL
+    val effectiveState = if (isMoodFeedActive && moodFeedState != null) moodFeedState else state
+    val activeLoadingMore = if (isMoodFeedActive) false else loadingMore
     var localDialPage by remember { mutableIntStateOf(savedSpeedDialPage ?: HomeDialSessionMemory.page) }
     var localDialTab by remember { mutableStateOf(savedSpeedDialTab ?: HomeDialSessionMemory.tab) }
     val currentDialPage = savedSpeedDialPage ?: localDialPage
@@ -267,6 +317,14 @@ fun HomeScreen(
         localDialTab = tab
         HomeDialSessionMemory.tab = tab
         onSpeedDialTabChange?.invoke(tab)
+    }
+    val handleMoodSelect: (HomeMood) -> Unit = { mood ->
+        updateDialPage(0)
+        if (onSelectHomeMood != null) {
+            onSelectHomeMood(mood)
+        } else {
+            localSelectedMood = mood
+        }
     }
 
     val availableDialTabs = remember(speedDialShowMixes, speedDialShowArtists) {
@@ -308,25 +366,113 @@ fun HomeScreen(
         }
     }
 
-    val speedDialItems = remember(baseSpeedDialItems, designStyle, selectedMood, pinnedSpeedDial) {
-        if (designStyle == AppDesignStyle.CHORDPLAY) {
-            filterSpeedDialItems(baseSpeedDialItems, selectedMood, pinnedSpeedDial)
-        } else {
+    val speedDialItems = remember(
+        baseSpeedDialItems,
+        designStyle,
+        selectedMood,
+        moodFeedState,
+        pinnedSpeedDial,
+        speedDialSource,
+        hiddenSpeedDialIds,
+    ) {
+        if (designStyle != AppDesignStyle.CHORDPLAY) {
             emptyList()
+        } else if (selectedMood == HomeMood.ALL) {
+            baseSpeedDialItems
+        } else if (moodFeedState is UiState.Success) {
+            val moodShelves = moodFeedState.data
+            val moodDialBase = computeSpeedDialBaseItems(
+                shelves = moodShelves,
+                pinnedSpeedDial = emptyList(),
+                source = speedDialSource,
+                hiddenIds = hiddenSpeedDialIds,
+            )
+            // Interleave round-robin picks across shelves (Dial pattern) so mixes, tracks,
+            // and playlists from the selected mood appear together on page 1 of Your Space.
+            val interleavedPicks = buildList {
+                val maxLen = moodShelves.maxOfOrNull { it.items.size } ?: 0
+                for (round in 0 until maxLen) {
+                    moodShelves.forEach { shelf ->
+                        val item = shelf.items.getOrNull(round)
+                        if (item != null && item.speedDialStableId() !in hiddenSpeedDialIds) {
+                            add(item)
+                        }
+                    }
+                }
+            }
+            val primaryMoodDial = (moodDialBase + interleavedPicks)
+                .distinctBy { it.speedDialStableId().ifBlank { it.videoId ?: it.browseId ?: it.title } }
+                .take(36)
+            if (primaryMoodDial.size >= 6) {
+                primaryMoodDial
+            } else {
+                val fallback = filterSpeedDialItems(baseSpeedDialItems, selectedMood, pinnedSpeedDial)
+                (primaryMoodDial + fallback)
+                    .distinctBy { it.speedDialStableId().ifBlank { it.videoId ?: it.browseId ?: it.title } }
+                    .take(36)
+            }
+        } else {
+            filterSpeedDialItems(baseSpeedDialItems, selectedMood, pinnedSpeedDial)
+        }
+    }
+
+    val effectiveMixesDialItems = remember(
+        isMoodFeedActive,
+        effectiveState,
+        mixesDialItems,
+        selectedMood,
+        hiddenSpeedDialIds,
+    ) {
+        if (isMoodFeedActive && effectiveState is UiState.Success) {
+            val moodMixCandidates = effectiveState.data
+                .flatMap { it.items }
+                .filter { item ->
+                    item.browseId != null && item.speedDialStableId() !in hiddenSpeedDialIds
+                }
+            val filteredExisting = mixesDialItems.orEmpty().filter { item ->
+                selectedMood.keywords.any { kw ->
+                    item.title.contains(kw, ignoreCase = true) ||
+                        item.subtitle.contains(kw, ignoreCase = true)
+                }
+            }
+            (moodMixCandidates + filteredExisting)
+                .distinctBy { it.speedDialStableId().ifBlank { it.browseId ?: it.title } }
+                .ifEmpty { mixesDialItems }
+        } else {
+            mixesDialItems
+        }
+    }
+
+    val effectiveArtistDialItems = remember(
+        isMoodFeedActive,
+        effectiveState,
+        artistDialItems,
+        hiddenSpeedDialIds,
+    ) {
+        if (isMoodFeedActive && effectiveState is UiState.Success) {
+            MixesDialEngine.extractArtistDialItems(
+                shelves = effectiveState.data,
+                pinnedSpeedDial = emptyList(),
+                hiddenIds = hiddenSpeedDialIds,
+            ).ifEmpty { artistDialItems }
+        } else {
+            artistDialItems
         }
     }
 
     val showSpeedDial = (speedDialItems.isNotEmpty() || (designStyle == AppDesignStyle.CHORDPLAY && (speedDialShowMixes || speedDialShowArtists))) &&
         HomeShelfSlot.SPEED_DIAL !in hiddenHomeShelves
-    val showMelodyCard = melodyItem != null && onMelodyClick != null &&
+    val showMelodyCard = !isMoodFeedActive && melodyItem != null && onMelodyClick != null &&
         homeMelodyVisible && HomeShelfSlot.MELODY !in hiddenHomeShelves
-    val showReplayCard = onOpenReplay != null &&
+    val showReplayCard = !isMoodFeedActive && onOpenReplay != null &&
         homeReplayVisible && HomeShelfSlot.REPLAY !in hiddenHomeShelves
 
     val orderedEntries = remember(
-        state,
+        effectiveState,
         designStyle,
         selectedMood,
+        isMoodFeedActive,
+        moodFeedState,
         homeShelfOrder,
         hiddenHomeShelves,
         hideHomeVideos,
@@ -335,15 +481,15 @@ fun HomeScreen(
         showReplayCard,
         onFindMoodClick != null,
     ) {
-        if (state !is UiState.Success) {
+        if (effectiveState !is UiState.Success) {
             emptyList()
         } else {
             // MainViewModel already orders & filters raw shelves by user preference;
-            // only apply local mood chip filtering, video suppression, and interleave synthetic cards here.
-            val moodFiltered = if (designStyle == AppDesignStyle.CHORDPLAY && selectedMood != HomeMood.ALL) {
-                selectedMood.filterShelves(state.data)
+            // only apply local mood chip filtering when no remote mood feed is active.
+            val moodFiltered = if (isMoodFeedActive && moodFeedState == null) {
+                selectedMood.filterShelves(effectiveState.data)
             } else {
-                state.data
+                effectiveState.data
             }
             val visibleShelves = if (hideHomeVideos) {
                 moodFiltered.mapNotNull { shelf ->
@@ -360,7 +506,10 @@ fun HomeScreen(
             } else {
                 moodFiltered
             }
-            val showFindYourMood = onFindMoodClick != null &&
+            // In ChordPlay style, MoodFilterChips update the Home feed in-place so the
+            // duplicate Find your mood shelf is suppressed.
+            val showFindYourMood = designStyle != AppDesignStyle.CHORDPLAY &&
+                onFindMoodClick != null &&
                 HomeShelfSlot.FIND_YOUR_MOOD !in hiddenHomeShelves &&
                 (visibleShelves.isNotEmpty() || showSpeedDial)
             buildHomeFeedEntries(
@@ -423,7 +572,6 @@ fun HomeScreen(
                         item(key = "chordplay_header", contentType = LazyContent.HEADER) {
                             ChordPlayHomeHeader(
                                 userName = userName,
-                                replayYear = replayYear,
                                 externalBrandLockup = externalBrandLockup,
                                 collapseProgress = brandCollapseProgress,
                                 accentColor = chipAccents.firstOrNull() ?: primaryColor,
@@ -431,7 +579,7 @@ fun HomeScreen(
                         }
                     } else {
                         item(key = "home_title", contentType = LazyContent.HEADER) {
-                            HomeTitle(title = title, replayYear = replayYear)
+                            HomeTitle(title = title)
                         }
                     }
                 }
@@ -439,45 +587,70 @@ fun HomeScreen(
                     item(key = "mood_chips", contentType = "mood-chips") {
                         MoodFilterChips(
                             selectedMood = selectedMood,
-                            onMoodSelect = { selectedMood = it },
+                            onMoodSelect = handleMoodSelect,
                             accentColors = chipAccents,
-                            modifier = Modifier.padding(bottom = 4.dp),
+                            replayYear = replayYear,
+                            seasonalWinter = isWinterTheme,
+                            modifier = Modifier
+                                .padding(bottom = 4.dp)
+                                .then(
+                                    if (revealSettled) {
+                                        Modifier
+                                    } else {
+                                        Modifier.graphicsLayer {
+                                            val p = chipWave.value
+                                            alpha = p
+                                            translationY = (1f - p) * 8.dp.toPx()
+                                        }
+                                    },
+                                ),
                         )
                     }
                 }
+            val feedScope: LazyListScope = if (revealSettled) {
+                this
+            } else {
+                WaveSettlingListScope(this) { feedWave.value }
+            }
             if (!signedIn && onSignIn != null) {
-                item(key = "home:sign-in", contentType = LazyContent.MESSAGE) {
+                feedScope.item(key = "home:sign-in", contentType = LazyContent.MESSAGE) {
                     SignInBanner(onSignIn = onSignIn, modifier = Modifier.padding(bottom = 8.dp))
                 }
             }
-            when (state) {
+            when (effectiveState) {
                 is UiState.Loading -> {
-                    if (recentlyPlayedLoading) {
-                        recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
+                    if (recentlyPlayedLoading && !isMoodFeedActive) {
+                        feedScope.recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
                         // Recents owns the leading layout while its request is
                         // pending, so the feed behind it starts with ordinary
                         // shelf placeholders rather than another hero card.
-                        feedSkeleton(firstIsHero = false)
+                        feedScope.feedSkeleton(firstIsHero = false)
                     } else {
-                        feedSkeleton(firstIsHero = leadHero)
+                        feedScope.feedSkeleton(firstIsHero = leadHero && !isMoodFeedActive)
                     }
                 }
-                is UiState.Error -> item(key = "home:error", contentType = LazyContent.MESSAGE) {
-                    MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
+                is UiState.Error -> feedScope.item(key = "home:error", contentType = LazyContent.MESSAGE) {
+                    MessageState(
+                        effectiveState.message,
+                        actionLabel = stringResource(Res.string.retry),
+                        onAction = {
+                            if (isMoodFeedActive) handleMoodSelect(selectedMood) else onRetry()
+                        },
+                    )
                 }
                 is UiState.Success -> {
-                    if (recentlyPlayedLoading) {
-                        recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
+                    if (recentlyPlayedLoading && !isMoodFeedActive) {
+                        feedScope.recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
                     }
                     // The loading skeleton already owns the hero slot. Until
                     // Recently Played lands, every real shelf must retain its
                     // compact-card layout instead of briefly becoming a hero.
 
-                    itemsHomeEntries(
+                    feedScope.itemsHomeEntries(
                         entries = orderedEntries,
                         speedDialItems = speedDialItems,
-                        mixesDialItems = mixesDialItems,
-                        artistDialItems = artistDialItems,
+                        mixesDialItems = effectiveMixesDialItems,
+                        artistDialItems = effectiveArtistDialItems,
                         availableDialTabs = availableDialTabs,
                         activeDialTab = activeDialTab,
                         onDialTabChange = updateDialTab,
@@ -507,10 +680,13 @@ fun HomeScreen(
                         onFindMoodClick = onFindMoodClick,
                         onFindMoodShowAll = onFindMoodShowAll,
                     )
-                    if (loadingMore) feedMoreSkeleton()
-                    if (!loadingMore && onCustomize != null) {
-                        item(key = "home:customize_footer", contentType = "customize-footer") {
-                            HomeCustomizeFooterButton(onClick = onCustomize)
+                    if (activeLoadingMore) feedScope.feedMoreSkeleton()
+                    if (!activeLoadingMore && onCustomize != null) {
+                        feedScope.item(key = "home:customize_footer", contentType = "customize-footer") {
+                            HomeCustomizeFooterButton(
+                                onClick = onCustomize,
+                                isScrollInProgress = { listState.isScrollInProgress },
+                            )
                         }
                     }
                 }
@@ -519,7 +695,7 @@ fun HomeScreen(
     }
     }
 
-    if (onLoadMore != null && state is UiState.Success) {
+    if (onLoadMore != null && !isMoodFeedActive && effectiveState is UiState.Success) {
         val loadMore by rememberUpdatedState(onLoadMore)
         // Re-checked on every layout change, rather than on the rising edge of
         // "the tail is in view". A page that appends only a shelf or two leaves
@@ -528,23 +704,29 @@ fun HomeScreen(
         // skeleton and no request in flight to explain it. Restarting on
         // [loadingMore] re-checks the moment a page settles, so the next one is
         // asked for while the tail is still on screen to show it loading.
-        LaunchedEffect(listState, loadingMore) {
+        LaunchedEffect(listState, activeLoadingMore) {
             snapshotFlow {
                 val layout = listState.layoutInfo
                 (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) to layout.totalItemsCount
             }.collect { (lastVisible, total) ->
-                if (!loadingMore && total > 0 && lastVisible >= total - 3) loadMore()
+                if (!activeLoadingMore && total > 0 && lastVisible >= total - 3) loadMore()
             }
         }
     }
 }
 
 @Composable
-private fun HomeCustomizeFooterButton(onClick: () -> Unit) {
+private fun HomeCustomizeFooterButton(
+    onClick: () -> Unit,
+    isScrollInProgress: () -> Boolean = { false },
+) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val shape = RoundedCornerShape(16.dp)
-    val bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.68f else 0.86f)
-    val borderColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+    val bg = if (isDark) Color.White else Color(0xFF141418)
+    val contentColor = if (isDark) Color.Black else Color.White
+    val tapGuard = rememberImmediateTapGuard()
+    val guardedOnClick: () -> Unit = {
+        if (!tapGuard.consumeIfDuplicate()) onClick()
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -553,25 +735,78 @@ private fun HomeCustomizeFooterButton(onClick: () -> Unit) {
     ) {
         Row(
             modifier = Modifier
-                .clip(shape)
-                .background(bg, shape)
-                .border(1.dp, borderColor, shape)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 24.dp, vertical = 14.dp),
+                .clip(CircleShape)
+                .background(bg, CircleShape)
+                .immediateTapDuringFling(
+                    isScrollInProgress = isScrollInProgress,
+                    onClick = onClick,
+                    guard = tapGuard,
+                )
+                .clickable(role = Role.Button, onClick = guardedOnClick)
+                .padding(horizontal = 24.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Tune,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onBackground,
+                tint = contentColor,
                 modifier = Modifier.size(18.dp),
             )
             Text(
                 text = stringResource(Res.string.customize),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = contentColor,
             )
+        }
+    }
+}
+
+/**
+ * Wraps emitted feed items in a lightweight [graphicsLayer] driven by the
+ * post-iris settle wave so the header and chip row stay independently timed
+ * without recomposing on each animation frame.
+ */
+private class WaveSettlingListScope(
+    private val delegate: LazyListScope,
+    private val wave: () -> Float,
+) : LazyListScope by delegate {
+    override fun item(
+        key: Any?,
+        contentType: Any?,
+        content: @Composable LazyItemScope.() -> Unit,
+    ) {
+        val getWave = wave
+        delegate.item(key, contentType) {
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    val p = getWave()
+                    alpha = p
+                    translationY = (1f - p) * 8.dp.toPx()
+                },
+            ) {
+                content()
+            }
+        }
+    }
+
+    override fun items(
+        count: Int,
+        key: ((index: Int) -> Any)?,
+        contentType: (index: Int) -> Any?,
+        itemContent: @Composable LazyItemScope.(index: Int) -> Unit,
+    ) {
+        val getWave = wave
+        delegate.items(count, key, contentType) { index ->
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    val p = getWave()
+                    alpha = p
+                    translationY = (1f - p) * 8.dp.toPx()
+                },
+            ) {
+                itemContent(index)
+            }
         }
     }
 }
@@ -1103,7 +1338,6 @@ private fun HomeTopAmbientAura(
 @Composable
 private fun ChordPlayHomeHeader(
     userName: String? = null,
-    replayYear: ReplayYearBadge? = null,
     externalBrandLockup: Boolean = false,
     collapseProgress: Float = 0f,
     accentColor: Color = MaterialTheme.colorScheme.primary,
@@ -1180,9 +1414,6 @@ private fun ChordPlayHomeHeader(
                 if (isFestivalActive && festivalThemeType == "diwali") {
                     AnimatedDiya(size = 22.dp)
                 }
-                replayYear?.let { badge ->
-                    ReplayYearButton(badge = badge, height = 24.dp)
-                }
             }
             Text(
                 text = "ChordPlay",
@@ -1240,7 +1471,6 @@ private fun ChordPlayHomeHeader(
 @Composable
 private fun HomeTitle(
     title: String,
-    replayYear: ReplayYearBadge? = null,
     modifier: Modifier = Modifier,
 ) {
     val style = MaterialTheme.typography.displayLarge
@@ -1258,10 +1488,6 @@ private fun HomeTitle(
                     .height(logoHeight)
                     .aspectRatio(LOGO_ASPECT),
             )
-            replayYear?.let { badge ->
-                Spacer(Modifier.width(12.dp))
-                ReplayYearButton(badge = badge, height = logoHeight * YEAR_PILL_TO_LOGO)
-            }
         }
         Text(
             text = title,
@@ -1273,9 +1499,6 @@ private fun HomeTitle(
 
 /** The wordmark's height against the heading's font size. */
 private const val LOGO_TO_FONT = 1.15f
-
-/** The Replay year pill against the wordmark's height. */
-private const val YEAR_PILL_TO_LOGO = 0.7f
 
 /** ic_logo's viewport, 1024 x 1024 (1:1 aspect ratio). */
 private const val LOGO_ASPECT = 1.0f
@@ -2034,6 +2257,11 @@ internal fun libraryTileStyle(item: ShelfItem): LibraryTileStyle? {
     }
     val id = item.browseId
     return when {
+        id == "local:on_device" || item.title.equals("On-Device Music", ignoreCase = true) -> LibraryTileStyle(
+            key = "local:on_device",
+            colors = listOf(Color(0xFF1E3C72), Color(0xFF2A5298)),
+            icon = Icons.Rounded.LibraryMusic,
+        )
         id == "local:all" || item.title.equals("Local Music", ignoreCase = true) -> LibraryTileStyle(
             key = "local:all",
             colors = listOf(Color(0xFF134E5E), Color(0xFF71B280)),
@@ -2136,11 +2364,16 @@ internal fun NewShelfCard(
  * on top. One composable for special library tiles rather than copies of the same box.
  */
 @Composable
-private fun ServiceCard(colors: List<Color>, trackKey: String, icon: ImageVector) {
+private fun ServiceCard(
+    colors: List<Color>,
+    trackKey: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+) {
     val palette = remember(colors) { MeshPalette(colors) }
     val cardShape = SmoothCornerShape(16.dp)
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
             .clip(cardShape)
@@ -2162,9 +2395,49 @@ private fun ServiceCard(colors: List<Color>, trackKey: String, icon: ImageVector
     }
 }
 
+@Composable
+fun LibraryBadgePill(
+    badge: LibraryItemBadge,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val (labelRes, container, content) = when (badge) {
+        LibraryItemBadge.DOWNLOADED -> Triple(
+            Res.string.downloaded,
+            scheme.primary.copy(alpha = 0.14f),
+            scheme.primary,
+        )
+        LibraryItemBadge.LOCAL -> Triple(
+            Res.string.library_badge_local,
+            scheme.secondaryContainer.copy(alpha = 0.85f),
+            scheme.onSecondaryContainer,
+        )
+        LibraryItemBadge.ONLINE_ONLY -> Triple(
+            Res.string.library_badge_online_only,
+            scheme.surfaceVariant.copy(alpha = 0.9f),
+            scheme.onSurfaceVariant,
+        )
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(container)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = stringResource(labelRes),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = content,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ShelfCard(
+fun ShelfCard(
     item: ShelfItem,
     onClick: () -> Unit,
     onLongPress: (() -> Unit)? = null,
@@ -2180,28 +2453,36 @@ internal fun ShelfCard(
     isPlaying: Boolean = false,
     enableTilt: Boolean = true,
     artwork: (@Composable () -> Unit)? = null,
+    artworkModifier: Modifier = Modifier,
+    titleModifier: Modifier = Modifier,
+    badge: LibraryItemBadge? = null,
+    dimmed: Boolean = false,
 ) {
     val squareVideoThumbnails by AppUi.host.squareVideoThumbnails.collectAsStateWithLifecycle()
     val specialTile = if (artwork == null) libraryTileStyle(item) else null
     Column(
         modifier = modifier
+            .alpha(if (dimmed) 0.52f else 1f)
             .press3D(enabled = enableTilt)
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onLongPress),
     ) {
         if (artwork != null) {
-            artwork()
+            Box(modifier = artworkModifier) {
+                artwork()
+            }
         } else if (specialTile != null) {
             ServiceCard(
                 colors = specialTile.colors,
                 trackKey = specialTile.key,
                 icon = specialTile.icon,
+                modifier = artworkModifier,
             )
         } else {
                 val cardShape = SmoothCornerShape(16.dp)
                 val wideCard = (isVideo && !squareVideoThumbnails) || isLive
                 Box(
-                    modifier = Modifier
+                    modifier = artworkModifier
                         .fillMaxWidth()
                         .aspectRatio(if (wideCard) 16f / 9f else 1f)
                         .clip(cardShape)
@@ -2264,19 +2545,32 @@ internal fun ShelfCard(
                 color = if (isCurrent) PlayingAccent else MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = titleModifier.weight(1f, fill = false),
             )
         }
         val cleanSub = localizeCardSubtitle(item.subtitle)
-        if (cleanSub.isNotBlank() && !cleanSub.equals(item.title, ignoreCase = true)) {
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = cleanSub,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        val hasSubtitle = cleanSub.isNotBlank() && !cleanSub.equals(item.title, ignoreCase = true)
+        if (badge != null || hasSubtitle) {
+            Spacer(Modifier.height(3.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (badge != null) {
+                    LibraryBadgePill(badge)
+                }
+                if (hasSubtitle) {
+                    Text(
+                        text = cleanSub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
         }
     }
 }

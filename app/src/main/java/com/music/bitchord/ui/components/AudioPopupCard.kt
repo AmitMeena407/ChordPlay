@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.SurfaceStyle
 import com.music.bitchord.data.settings.DockStyle
 import com.music.bitchord.ui.player.DreamyEaseOutEasing
 import com.music.bitchord.ui.utils.containSheetGestures
@@ -75,16 +76,14 @@ internal fun AudioPopupCard(
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val animationSpeed by AppSettings.playerAnimationSpeed.collectAsStateWithLifecycle()
-    val dockStyle by AppSettings.dockStyle.collectAsStateWithLifecycle()
-    val liquidGlassActive by AppSettings.liquidGlass.collectAsStateWithLifecycle()
-    val useLiquidGlass = (liquidGlassActive || dockStyle == DockStyle.LIQUID || LocalLiquidGlassEnabled.current) &&
-        isGlassSupported() &&
-        !reduceDynamicBlur
+    val effectiveStyle = rememberEffectiveSurfaceStyle()
+    val useLiquidGlass = effectiveStyle.isLiquidLike
 
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val slideOffsetPx = with(density) { 36.dp.toPx() }
     val enterProgress = remember { Animatable(0f) }
+    val elasticTouch = rememberElasticMenuTouch(enabled = !reduceAnimation)
     var dismissing by remember { mutableStateOf(false) }
     val speed = animationSpeed.coerceIn(0.5f, 2.0f)
 
@@ -154,7 +153,12 @@ internal fun AudioPopupCard(
             ),
         )
     }
-    val frostStyle = remember(tintedDarkBase) { menuFrost(tintedDarkBase, alpha = 0.18f) }
+    val frostIntensity by AppSettings.adaptiveDockBlurIntensity.collectAsStateWithLifecycle()
+    val frostBlurRadius = lerp(2f, 36f, frostIntensity.coerceIn(0f, 1f)).dp
+    val frostAlpha = lerp(0.76f, 0.28f, frostIntensity.coerceIn(0f, 1f))
+    val frostStyle = remember(tintedDarkBase, frostBlurRadius, frostAlpha) {
+        menuFrost(tintedDarkBase, alpha = frostAlpha, blurRadius = frostBlurRadius)
+    }
     val liquidGlassModifier = rememberPlayerLiquidGlassSurfaceModifier(
         shape = POPUP_CARD_SHAPE,
         accentColor = accentColor,
@@ -177,14 +181,16 @@ internal fun AudioPopupCard(
         Column(
             modifier = Modifier
                 .width(POPUP_WIDTH)
+                .observeElasticMenuTouch(elasticTouch)
                 .graphicsLayer {
                     alpha = p
-                    if (!reduceAnimation) {
+                    val s = if (reduceAnimation) {
+                        1f
+                    } else {
                         translationY = (1f - p) * slideOffsetPx
-                        val s = lerp(0.94f, 1f, p)
-                        scaleX = s
-                        scaleY = s
+                        lerp(0.94f, 1f, p)
                     }
+                    applyElasticMenuTouch(elasticTouch, baseScale = s)
                 }
                 .shadow(
                     elevation = 24.dp,
@@ -195,9 +201,9 @@ internal fun AudioPopupCard(
                 .then(
                     when {
                         liquidGlassModifier != null -> liquidGlassModifier
-                        reduceDynamicBlur -> Modifier
+                        reduceDynamicBlur || effectiveStyle == SurfaceStyle.SOLID -> Modifier
                             .clip(POPUP_CARD_SHAPE)
-                            .background(tintedDarkBase.copy(alpha = 0.95f), POPUP_CARD_SHAPE)
+                            .background(tintedDarkBase.copy(alpha = 0.96f), POPUP_CARD_SHAPE)
                             .background(opaqueTintedGradient, POPUP_CARD_SHAPE)
                             .border(width = 0.8.dp, brush = rimBrush, shape = POPUP_CARD_SHAPE)
                         else -> Modifier

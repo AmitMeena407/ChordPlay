@@ -18,10 +18,12 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.os.Build
@@ -34,11 +36,12 @@ import com.music.bitchord.R
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.ChordPlayPalette
 import com.music.bitchord.data.settings.ThemeMode
+import com.music.bitchord.ui.theme.SeasonalTheme
+import com.music.bitchord.ui.theme.SeasonalThemeState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -51,25 +54,75 @@ object LaunchRevealState {
     private val _irisSettled = MutableStateFlow(false)
     val irisSettled: StateFlow<Boolean> = _irisSettled.asStateFlow()
 
+    private val _splashExitStarted = MutableStateFlow(false)
+    val splashExitStarted: StateFlow<Boolean> = _splashExitStarted.asStateFlow()
+
+    fun markSplashExitStarted() {
+        _splashExitStarted.value = true
+        com.music.bitchord.data.diagnostics.CrashDiagnostics.recordBreadcrumb(
+            "ui.lifecycle",
+            'I',
+            "launch_splash_exit_started",
+        )
+    }
+
     fun markIrisSettled() {
         _irisSettled.value = true
+        com.music.bitchord.data.diagnostics.CrashDiagnostics.recordBreadcrumb(
+            "ui.lifecycle",
+            'I',
+            "launch_iris_settled",
+        )
+    }
+
+    fun settleIfUnsettled(): Boolean {
+        if (_irisSettled.value) return false
+        _irisSettled.value = true
+        com.music.bitchord.data.diagnostics.CrashDiagnostics.recordBreadcrumb(
+            "ui.lifecycle",
+            'I',
+            "launch_iris_settled",
+        )
+        return true
     }
 
     fun reset() {
         _irisSettled.value = false
+        _splashExitStarted.value = false
     }
 }
 
 /** Pure timing and geometry constants/helpers for [ChordPlayLaunchIris]. */
 object ChordPlayLaunchTimings {
-    const val STAGE_1_PULSE_MS = 280L
-    const val STAGE_2_IRIS_MS = 680L
+    const val STAGE_1_PULSE_MS = 320L
+    const val STAGE_2_IRIS_MS = 640L
     const val REDUCED_FADE_MS = 180L
     const val FIRST_DRAW_WAIT_MS = 400L
+    const val SPLASH_EXIT_CALLBACK_TIMEOUT_MS = 600L
+    const val LAUNCH_REVEAL_FAILSAFE_MS = 1800L
+    const val WAVEFRONT_COUNT = 3
 
     fun computeStage1PulseScale(t: Float): Float {
         val p = t.coerceIn(0f, 1f)
-        return 1f + 0.02f * p + 0.045f * sin(PI * p).toFloat()
+        if (p < 0.28f) {
+            val u = p / 0.28f
+            return 1f - 0.035f * sin(PI * 0.5f * u).toFloat()
+        }
+        val u = (p - 0.28f) / 0.72f
+        val eased = 1f - (1f - u) * (1f - u) * (1f - u)
+        val base = 0.965f + (1.04f - 0.965f) * eased
+        val overshoot = 0.018f * sin(PI * u).toFloat() * (1f - 0.35f * u)
+        return base + overshoot
+    }
+
+    fun computeWavefrontProgress(
+        ringIndex: Int,
+        stage1Progress: Float,
+        stage2Progress: Float = 0f,
+    ): Float {
+        val timeline = stage1Progress.coerceIn(0f, 1f) + stage2Progress.coerceIn(0f, 1f) * 0.65f
+        val stagger = ringIndex.coerceIn(0, WAVEFRONT_COUNT - 1) * 0.16f
+        return ((timeline - stagger) / 1.15f).coerceIn(0f, 1f)
     }
 
     fun computeIrisRadii(
@@ -121,10 +174,12 @@ fun resolveLaunchAuroraColors(context: Context): Pair<Int, Int> {
 
 /**
  * Android 12+ native two-stage launch reveal overlaid cleanly over the Activity decor view:
- * - Atomic handoff hides the system splash `SurfaceControl` via `applyTransactionOnDraw` on our first draw.
- * - Stage 1 (~280 ms): softly pulses `ic_logo` inside a feathered Aurora wave halo ring.
- * - Stage 2 (~680 ms): expands a feathered `DST_IN` radial iris from center to reveal Home while
- *   scaling `ic_logo` gently (~1.2x) and dissolving it to 0f alpha.
+ * - Atomic handoff matches the system splash icon's exact bounds and circular mask, and hides
+ *   the system splash `SurfaceControl` via `applyTransactionOnDraw` on our first draw.
+ * - Stage 1 (~320 ms): icon-only Sonic Resonance anticipation-to-elastic-swell beat framed by
+ *   3 staggered acoustic wavefront rings and a caustic radial bloom.
+ * - Stage 2 (~640 ms): expands a feathered `DST_IN` radial iris with a subtle luminous rim from
+ *   center to reveal Home while scaling the icon gently (1.04 → 1.14) and dissolving it in place.
  */
 class ChordPlayLaunchIris(
     context: Context,
@@ -140,16 +195,22 @@ class ChordPlayLaunchIris(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val irisRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
 
-    private val splashDrawable: Drawable? = runCatching {
+    private val isWinterTheme = SeasonalThemeState.current.value == SeasonalTheme.WINTER
+    private val activeIconDrawable: Drawable? = runCatching {
+        context.getDrawable(
+            com.music.bitchord.data.settings.AppSettings.appIcon.value.inAppDrawableRes(isWinterTheme),
+        )
+    }.getOrNull() ?: runCatching {
         context.getDrawable(R.drawable.ic_launcher_foreground)
     }.getOrNull()
-    private val logoDrawable: Drawable? = runCatching {
-        context.getDrawable(R.drawable.ic_logo)
-    }.getOrNull() ?: splashDrawable
 
-    private val splashBox = Rect()
-    private val logoBox = Rect()
+    private val iconBox = Rect()
+    private val iconRectF = RectF()
+    private val iconClipPath = Path()
 
     private var stage = STAGE_HANDOFF
     private var pulseProgress = 0f
@@ -166,12 +227,12 @@ class ChordPlayLaunchIris(
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
-        if (splashBox.isEmpty || logoBox.isEmpty) {
+        if (iconBox.isEmpty) {
             centreBoxesOn(width / 2, height / 2)
         }
 
-        val cx = logoBox.exactCenterX()
-        val cy = logoBox.exactCenterY()
+        val cx = iconBox.exactCenterX()
+        val cy = iconBox.exactCenterY()
         val density = resources.displayMetrics.density
         val layer = canvas.saveLayer(0f, 0f, w, h, null)
 
@@ -179,11 +240,14 @@ class ChordPlayLaunchIris(
         canvas.drawColor(SPLASH_BLACK)
 
         if (drawsLogo) {
-            drawAuroraWaveHalo(canvas, cx, cy, density)
+            drawSonicResonance(canvas, cx, cy, density)
             drawStageLogos(canvas, cx, cy)
         }
 
-        if (stage == STAGE_IRIS && irisProgress > 0f) {
+        var rimInner = 0f
+        var rimOuter = 0f
+        val showIris = stage == STAGE_IRIS && irisProgress > 0f
+        if (showIris) {
             val featherPx = FEATHER_DP * density
             val (inner, outer) = ChordPlayLaunchTimings.computeIrisRadii(
                 progress = irisProgress,
@@ -193,6 +257,8 @@ class ChordPlayLaunchIris(
                 height = h,
                 featherPx = featherPx,
             )
+            rimInner = inner
+            rimOuter = outer
             if (outer > 0f) {
                 val innerStop = (inner / outer).coerceIn(0f, 0.999f)
                 maskPaint.shader = RadialGradient(
@@ -208,43 +274,58 @@ class ChordPlayLaunchIris(
         }
 
         canvas.restoreToCount(layer)
+
+        if (showIris && irisProgress < 0.98f) {
+            val rimRadius = (rimInner + rimOuter) * 0.5f
+            if (rimRadius > 0f) {
+                irisRimPaint.strokeWidth = (2.4f + 1.6f * (1f - irisProgress)) * density
+                irisRimPaint.color = withAlpha(primaryAccent, sin(PI * irisProgress).toFloat() * 0.30f)
+                canvas.drawCircle(cx, cy, rimRadius, irisRimPaint)
+            }
+        }
+
         firstDrawn()
     }
 
-    private fun drawAuroraWaveHalo(canvas: Canvas, cx: Float, cy: Float, density: Float) {
+    private fun drawSonicResonance(canvas: Canvas, cx: Float, cy: Float, density: Float) {
         val p = pulseProgress.coerceIn(0f, 1f)
         val i = irisProgress.coerceIn(0f, 1f)
-        val bloomIn = if (stage == STAGE_HANDOFF) 0f else (p / 0.55f).coerceIn(0f, 1f)
-        val fadeOut = if (stage == STAGE_IRIS) (1f - (i / 0.58f)).coerceIn(0f, 1f) else 1f
+        val bloomIn = if (stage == STAGE_HANDOFF) 0f else (p / 0.45f).coerceIn(0f, 1f)
+        val fadeOut = if (stage == STAGE_IRIS) (1f - (i / 0.70f)).coerceIn(0f, 1f) else 1f
         val haloAlpha = bloomIn * fadeOut
         if (haloAlpha <= 0.005f) return
 
-        val glowRadius = (74f + 16f * p + 42f * i) * density
+        // Richer 4-stop caustic radial bloom behind the icon
+        val glowRadius = (iconBox.width() * 0.62f) + (28f * p + 56f * i) * density
         haloGlowPaint.shader = RadialGradient(
             cx,
             cy,
             glowRadius,
             intArrayOf(
-                withAlpha(primaryAccent, 0.36f * haloAlpha),
-                withAlpha(secondaryAccent, 0.16f * haloAlpha),
+                withAlpha(primaryAccent, 0.42f * haloAlpha),
+                withAlpha(secondaryAccent, 0.24f * haloAlpha),
+                withAlpha(primaryAccent, 0.09f * haloAlpha),
                 Color.TRANSPARENT,
             ),
-            floatArrayOf(0f, 0.52f, 1f),
+            floatArrayOf(0f, 0.38f, 0.72f, 1f),
             Shader.TileMode.CLAMP,
         )
         canvas.drawCircle(cx, cy, glowRadius, haloGlowPaint)
 
-        // Subtle feathered dual wave ring echoing Aurora Silk motion
-        val ringBaseR = (52f + 12f * p + 34f * i) * density
-        haloRingPaint.strokeWidth = 1.6f * density
-        haloRingPaint.color = withAlpha(primaryAccent, 0.34f * haloAlpha)
-        canvas.drawCircle(cx, cy, ringBaseR, haloRingPaint)
-
-        val outerWaveR = (64f + 18f * p + 48f * i) * density
-        val waveBreath = 1f + 0.04f * cos(p * PI).toFloat()
-        haloRingPaint.strokeWidth = 1.1f * density
-        haloRingPaint.color = withAlpha(secondaryAccent, 0.22f * haloAlpha)
-        canvas.drawCircle(cx, cy, outerWaveR * waveBreath, haloRingPaint)
+        // 3 staggered theme-tinted acoustic wavefront rings with tapered strokes
+        val baseRadius = iconBox.width() * 0.48f
+        for (ringIndex in 0 until ChordPlayLaunchTimings.WAVEFRONT_COUNT) {
+            val w = ChordPlayLaunchTimings.computeWavefrontProgress(ringIndex, p, i)
+            if (w <= 0f || w >= 1f) continue
+            val ringAlpha = sin(PI * w).toFloat() * (0.44f - ringIndex * 0.08f) * fadeOut
+            if (ringAlpha <= 0.005f) continue
+            val ringRadius = baseRadius + (48f + ringIndex * 18f) * density * w
+            val ringColor = if (ringIndex == 1) secondaryAccent else primaryAccent
+            haloRingPaint.strokeWidth =
+                ((2.6f - ringIndex * 0.4f) * (1f - 0.72f * w)).coerceAtLeast(0.5f) * density
+            haloRingPaint.color = withAlpha(ringColor, ringAlpha)
+            canvas.drawCircle(cx, cy, ringRadius, haloRingPaint)
+        }
     }
 
     private fun drawStageLogos(canvas: Canvas, cx: Float, cy: Float) {
@@ -257,41 +338,29 @@ class ChordPlayLaunchIris(
             pulseScale
         }
         val overallAlpha = if (stage == STAGE_IRIS) (1f - dissolveT).coerceIn(0f, 1f) else 1f
+        val iconAlpha = (overallAlpha * 255f).roundToInt().coerceIn(0, 255)
 
-        val logoBlend = if (stage == STAGE_HANDOFF) 0f else (pulseProgress / 0.55f).coerceIn(0f, 1f)
-        val splashAlpha = ((1f - logoBlend) * overallAlpha * 255f).roundToInt().coerceIn(0, 255)
-        val logoAlpha = (logoBlend * overallAlpha * 255f).roundToInt().coerceIn(0, 255)
-
-        if (splashAlpha > 0) {
-            splashDrawable?.let { d ->
-                d.bounds = splashBox
-                d.alpha = splashAlpha
+        if (iconAlpha > 0) {
+            activeIconDrawable?.let { d ->
+                d.bounds = iconBox
+                d.alpha = iconAlpha
                 canvas.save()
                 canvas.scale(scale, scale, cx, cy)
-                d.draw(canvas)
-                canvas.restore()
-            }
-        }
-        if (logoAlpha > 0) {
-            logoDrawable?.let { d ->
-                d.bounds = logoBox
-                d.alpha = logoAlpha
-                canvas.save()
-                canvas.scale(scale, scale, cx, cy)
+                canvas.clipPath(iconClipPath)
                 d.draw(canvas)
                 canvas.restore()
             }
         }
     }
 
-    private fun centreBoxesOn(cx: Int, cy: Int) {
-        val density = resources.displayMetrics.density
-        val halfSplash = (SPLASH_BOX_DP * density / 2f).roundToInt()
-        splashBox.set(cx - halfSplash, cy - halfSplash, cx + halfSplash, cy + halfSplash)
-
-        // ic_logo applies 1.75x path scale inside its vector viewport relative to ic_launcher_foreground
-        val halfLogo = ((SPLASH_BOX_DP / IC_LOGO_SCALE_FACTOR) * density / 2f).roundToInt()
-        logoBox.set(cx - halfLogo, cy - halfLogo, cx + halfLogo, cy + halfLogo)
+    private fun centreBoxesOn(cx: Int, cy: Int, sizePx: Int? = null) {
+        val boxSize = sizePx?.takeIf { it > 0 }
+            ?: (LAUNCH_ICON_BOX_DP * resources.displayMetrics.density).roundToInt()
+        val halfIcon = boxSize / 2
+        iconBox.set(cx - halfIcon, cy - halfIcon, cx + halfIcon, cy + halfIcon)
+        iconRectF.set(iconBox)
+        iconClipPath.reset()
+        iconClipPath.addOval(iconRectF, Path.Direction.CW)
     }
 
     fun runOver(
@@ -308,6 +377,7 @@ class ChordPlayLaunchIris(
             centreBoxesOn(
                 cx = iconAt[0] - rootAt[0] + iconView.width / 2,
                 cy = iconAt[1] - rootAt[1] + iconView.height / 2,
+                sizePx = minOf(iconView.width, iconView.height),
             )
         }
         root.addView(
@@ -408,8 +478,7 @@ class ChordPlayLaunchIris(
         const val STAGE_IRIS = 2
         val SPLASH_BLACK = Color.BLACK
         const val FEATHER_DP = 140f
-        const val LOGO_IRIS_END_SCALE = 1.2f
-        const val SPLASH_BOX_DP = 288f
-        const val IC_LOGO_SCALE_FACTOR = 1.75f
+        const val LOGO_IRIS_END_SCALE = 1.14f
+        const val LAUNCH_ICON_BOX_DP = 136f
     }
 }

@@ -53,15 +53,9 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.GraphicEq
 import com.music.bitchord.data.model.formatEpisodeRemainingText
 import com.music.bitchord.data.model.isSpokenWord
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxState
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -99,6 +93,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.music.bitchord.ui.components.ElasticSwipeRow
+import com.music.bitchord.ui.components.SwipeActionSpec
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.data.model.QueueTier
@@ -300,6 +296,15 @@ internal fun InlineQueue(
         onRemove(liveIndex)
     }
 
+    val onSelectUpcoming: (Int) -> Unit = { timelineIndex ->
+        if (!controlsLocked && timelineIndex > currentIndex + 1) {
+            onMove(timelineIndex, currentIndex + 1)
+            onJumpTo(currentIndex + 1)
+        } else {
+            onJumpTo(timelineIndex)
+        }
+    }
+
     val initialIndex = remember { if (queue.isNotEmpty() && currentIndex > 0) 1 + currentIndex.coerceAtMost(queue.size) else 0 }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
     LaunchedEffect(listState) {
@@ -419,7 +424,7 @@ internal fun InlineQueue(
                             QueueClearButton(MaterialTheme.typography.labelLarge, controlsLocked, onClear)
                         }
                     }
-                    queueSection(visibleUser, QueueSection.USER, drag, controlsLocked, onJumpTo, onRemoveTrack, onPlayNext)
+                    queueSection(visibleUser, QueueSection.USER, drag, controlsLocked, onSelectUpcoming, onRemoveTrack, onPlayNext)
                 }
                 if (visibleContext.isNotEmpty()) {
                     item(key = "header-context") {
@@ -432,13 +437,13 @@ internal fun InlineQueue(
                             modifier = Modifier.padding(top = 16.dp, bottom = 6.dp).then(queueMotion()),
                         )
                     }
-                    queueSection(visibleContext, QueueSection.CONTEXT, drag, controlsLocked, onJumpTo, onRemoveTrack, onPlayNext)
+                    queueSection(visibleContext, QueueSection.CONTEXT, drag, controlsLocked, onSelectUpcoming, onRemoveTrack, onPlayNext)
                 }
                 if (autoplayEnabled || visibleAutoplay.isNotEmpty()) {
                     item(key = "autoplay-heading") {
                         AutoplayHeading(hasTracks = visibleAutoplay.isNotEmpty(), modifier = queueMotion())
                     }
-                    queueSection(visibleAutoplay, QueueSection.AUTOPLAY, drag, controlsLocked, onJumpTo, onRemoveTrack, onPlayNext)
+                    queueSection(visibleAutoplay, QueueSection.AUTOPLAY, drag, controlsLocked, onSelectUpcoming, onRemoveTrack, onPlayNext)
                 }
             }
             // The held row, drawn over the list where the finger is. Positioned
@@ -790,59 +795,6 @@ private class QueueDrag(private val listState: LazyListState) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun QueueSwipeBackground(
-    dismissState: SwipeToDismissBoxState,
-) {
-    val direction = dismissState.dismissDirection
-    val color = when (direction) {
-        SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-        SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-        else -> Color.Transparent
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(8.dp))
-            .drawWithContent {
-                val offset = try { dismissState.requireOffset() } catch (e: Exception) { 0f }
-                if (offset > 0f) {
-                    clipRect(left = 0f, top = 0f, right = offset, bottom = size.height) {
-                        this@drawWithContent.drawContent()
-                    }
-                } else if (offset < 0f) {
-                    clipRect(left = size.width + offset, top = 0f, right = size.width, bottom = size.height) {
-                        this@drawWithContent.drawContent()
-                    }
-                }
-            }
-            .background(color)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        if (direction == SwipeToDismissBoxValue.StartToEnd) {
-            Icon(
-                imageVector = BitChordIcons.PlayNext,
-                contentDescription = "Play Next",
-                tint = Color.White,
-                modifier = Modifier.size(24.dp),
-            )
-            Spacer(Modifier.weight(1f))
-        } else if (direction == SwipeToDismissBoxValue.EndToStart) {
-            Spacer(Modifier.weight(1f))
-            Icon(
-                imageVector = Icons.Rounded.Delete,
-                contentDescription = stringResource(Res.string.remove_from_queue),
-                tint = Color.White,
-                modifier = Modifier.size(24.dp),
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InlineQueueRow(
     song: Song,
@@ -1001,30 +953,35 @@ private fun InlineQueueRow(
                     shrinkTowards = Alignment.Top,
                 ) + fadeOut(animationSpec = tween(durationMillis = 200)),
             ) {
-                val dismissState = rememberSwipeToDismissBoxState(
-                    confirmValueChange = { value ->
-                        when (value) {
-                            SwipeToDismissBoxValue.EndToStart -> {
-                                isDismissed = true
-                                onRemove()
-                                false
-                            }
-                            SwipeToDismissBoxValue.StartToEnd -> {
-                                onSwipeRight?.invoke()
-                                false
-                            }
-                            SwipeToDismissBoxValue.Settled -> false
-                        }
+                val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val playNextSpec = remember(primaryColor) {
+                    SwipeActionSpec(
+                        icon = BitChordIcons.PlayNext,
+                        label = "Play next",
+                        accentColor = primaryColor,
+                    )
+                }
+                val removeLabel = stringResource(Res.string.remove_from_queue)
+                val removeSpec = remember(removeLabel) {
+                    SwipeActionSpec(
+                        icon = Icons.Rounded.Delete,
+                        label = removeLabel,
+                        accentColor = Color(0xFFE5484D),
+                    )
+                }
+                ElasticSwipeRow(
+                    canSwipeRight = onSwipeRight != null,
+                    canSwipeLeft = true,
+                    rightAction = playNextSpec,
+                    leftAction = removeSpec,
+                    onSwipeRight = onSwipeRight,
+                    onSwipeLeft = {
+                        isDismissed = true
+                        onRemove()
                     },
-                    positionalThreshold = { it * 0.40f },
-                )
-                SwipeToDismissBox(
-                    state = dismissState,
-                    enableDismissFromStartToEnd = onSwipeRight != null,
-                    enableDismissFromEndToStart = true,
-                    backgroundContent = {
-                        QueueSwipeBackground(dismissState)
-                    },
+                    rowBackground = Color.Transparent,
+                    reduceAnimation = reduceAnimation,
                     modifier = modifier,
                 ) {
                     RowContent(contentModifier = Modifier)

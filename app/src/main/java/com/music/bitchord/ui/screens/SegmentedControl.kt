@@ -67,6 +67,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.ui.components.GLASS_EDGE_WIDTH
 import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
+import com.music.bitchord.ui.components.rememberEffectiveSurfaceStyle
+import com.music.bitchord.data.settings.SurfaceStyle
 import com.music.bitchord.ui.components.THUMB_RIM
 import com.music.bitchord.ui.components.THUMB_SHEEN
 import com.music.bitchord.ui.components.backdrop.Backdrop
@@ -105,6 +107,7 @@ internal fun SegmentedControl(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     glass: Boolean = false,
+    disabled: Set<Int> = emptySet(),
 ) {
     if (options.isEmpty()) return
     val haptics = rememberHaptics()
@@ -112,7 +115,7 @@ internal fun SegmentedControl(
     val glassDensity = rememberFrostedGlassDensity()
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val lens = LocalLiquidGlassEnabled.current && isGlassSupported() && !reduceDynamicBlur &&
+    val lens = rememberEffectiveSurfaceStyle().isLiquidLike &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
     val count = options.size
@@ -292,6 +295,7 @@ internal fun SegmentedControl(
         ) {
             options.forEachIndexed { index, label ->
                 val chosen = index == shown
+                val segmentEnabled = enabled && index !in disabled
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -299,7 +303,7 @@ internal fun SegmentedControl(
                             selected = chosen,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            enabled = enabled,
+                            enabled = segmentEnabled,
                             role = Role.Tab,
                         ) {
                             if (!chosen) {
@@ -313,7 +317,7 @@ internal fun SegmentedControl(
                     Text(
                         text = label,
                         style = labelStyle,
-                        color = idleColor,
+                        color = if (segmentEnabled) idleColor else idleColor.copy(alpha = 0.35f),
                         maxLines = 1,
                         modifier = Modifier.graphicsLayer {
                             alpha = 1f - cover(index)

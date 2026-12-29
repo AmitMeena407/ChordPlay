@@ -12,6 +12,9 @@
 package com.music.bitchord.ui.screens
 
 import com.music.bitchord.ui.components.ChordPlaySlider
+import com.music.bitchord.ui.components.WinterSantaHatOverlay
+import com.music.bitchord.ui.screens.settings.localizedDescription
+import com.music.bitchord.ui.screens.settings.localizedLabel
 
 import android.content.Intent
 import android.net.Uri
@@ -139,7 +142,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -164,6 +170,7 @@ import com.music.bitchord.data.AppUpdateChecker
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.model.Account
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.SurfaceStyle
 import com.music.bitchord.sharedui.resources.Res
 import com.music.bitchord.sharedui.resources.spotify_logo
 import com.music.bitchord.ui.components.ChordPlayWaveUpdateMark
@@ -171,9 +178,12 @@ import com.music.bitchord.ui.components.GitHubIconBadge
 import com.music.bitchord.ui.components.IosSwitch
 import com.music.bitchord.ui.components.MIN_CHECK_SPIN_MS
 import com.music.bitchord.ui.components.RedditIconBadge
+import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
+import com.music.bitchord.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.ui.components.languageDisplayNameRes
 import com.music.bitchord.ui.components.lightweightLiquidGlass
+import com.music.bitchord.ui.components.rememberEffectiveSurfaceStyle
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -223,6 +233,7 @@ fun SettingsScreen(
     onSources: () -> Unit,
     onListenTogether: () -> Unit,
     onSpotifyCanvasAuth: () -> Unit,
+    onEditSignatureApi: () -> Unit = {},
     onAppLanguage: () -> Unit,
     onShowUpdate: () -> Unit = {},
     contentPadding: PaddingValues,
@@ -253,35 +264,74 @@ fun SettingsScreen(
         updateSection(effectiveSection?.parentSection())
     }
 
-    CompositionLocalProvider(LocalSettingsSearchHost provides searchHost) {
-        AnimatedContent(
-            targetState = effectiveSection,
-            transitionSpec = {
-                if (targetState != null && initialState == null) {
-                    (slideInHorizontally(
-                        animationSpec = tween(durationMillis = 260, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)),
-                        initialOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() },
-                    ) + fadeIn(animationSpec = tween(200))) togetherWith
-                    (slideOutHorizontally(
-                        animationSpec = tween(durationMillis = 200, easing = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)),
-                        targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
-                    ) + fadeOut(animationSpec = tween(150)))
-                } else if (targetState == null && initialState != null) {
-                    (slideInHorizontally(
-                        animationSpec = tween(durationMillis = 240, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)),
-                        initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
-                    ) + fadeIn(animationSpec = tween(200))) togetherWith
-                    (slideOutHorizontally(
-                        animationSpec = tween(durationMillis = 200, easing = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)),
-                        targetOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() },
-                    ) + fadeOut(animationSpec = tween(150)))
-                } else {
-                    fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(150))
-                }
-            },
-            label = "SettingsNavigation",
-            modifier = modifier.fillMaxSize(),
-        ) { section ->
+    val effectiveStyle = rememberEffectiveSurfaceStyle()
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val showSettingsAurora = effectiveStyle == SurfaceStyle.OPTICAL_GLASS_V3 &&
+        !reduceDynamicBlur &&
+        isGlassSupported()
+    val settingsBackdrop = rememberLayerBackdrop()
+    val auroraPrimary = MaterialTheme.colorScheme.primary
+    val auroraTertiary = MaterialTheme.colorScheme.tertiary
+    val settingsBg = MaterialTheme.colorScheme.background
+    val isLightBg = settingsBg.luminance() > 0.5f
+
+    Box(modifier = modifier.fillMaxSize()) {
+        if (showSettingsAurora) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(settingsBackdrop)
+                    .background(settingsBg)
+                    .background(
+                        Brush.linearGradient(
+                            colorStops = arrayOf(
+                                0.00f to Color.Transparent,
+                                0.16f to auroraPrimary.copy(alpha = if (isLightBg) 0.10f else 0.16f),
+                                0.30f to Color.Transparent,
+                                0.52f to auroraTertiary.copy(alpha = if (isLightBg) 0.09f else 0.14f),
+                                0.68f to Color.Transparent,
+                                0.84f to auroraPrimary.copy(alpha = if (isLightBg) 0.08f else 0.12f),
+                                1.00f to Color.Transparent,
+                            ),
+                            start = Offset.Zero,
+                            end = Offset(1000f, 1800f),
+                        ),
+                    ),
+            )
+        }
+
+        CompositionLocalProvider(
+            LocalSettingsSearchHost provides searchHost,
+            LocalSettingsBackdrop provides if (showSettingsAurora) settingsBackdrop else null,
+        ) {
+            AnimatedContent(
+                targetState = effectiveSection,
+                transitionSpec = {
+                    if (targetState != null && initialState == null) {
+                        (slideInHorizontally(
+                            animationSpec = tween(durationMillis = 260, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)),
+                            initialOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() },
+                        ) + fadeIn(animationSpec = tween(200))) togetherWith
+                        (slideOutHorizontally(
+                            animationSpec = tween(durationMillis = 200, easing = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)),
+                            targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
+                        ) + fadeOut(animationSpec = tween(150)))
+                    } else if (targetState == null && initialState != null) {
+                        (slideInHorizontally(
+                            animationSpec = tween(durationMillis = 240, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)),
+                            initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
+                        ) + fadeIn(animationSpec = tween(200))) togetherWith
+                        (slideOutHorizontally(
+                            animationSpec = tween(durationMillis = 200, easing = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)),
+                            targetOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() },
+                        ) + fadeOut(animationSpec = tween(150)))
+                    } else {
+                        fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(150))
+                    }
+                },
+                label = "SettingsNavigation",
+                modifier = Modifier.fillMaxSize(),
+            ) { section ->
             CompositionLocalProvider(LocalSettingsSearchPageActive provides (section == effectiveSection)) {
                 val query = pendingSectionSearchQuery ?: ""
                 when (section) {
@@ -315,6 +365,7 @@ fun SettingsScreen(
                     pendingSectionSearchQuery = null
                     updateSection(SettingsSection.PLAYER_STYLE)
                 },
+                onEditSignatureApi = onEditSignatureApi,
                 contentPadding = contentPadding,
                 initialSearchQuery = query,
             )
@@ -346,10 +397,22 @@ fun SettingsScreen(
             )
             SettingsSection.SHELVES -> ShelvesSection(
                 onBack = { updateSection(null) },
+                onOpenSponsorBlock = { updateSection(SettingsSection.SPONSOR_BLOCK) },
                 contentPadding = contentPadding,
                 homeShelfTitles = homeShelfTitles,
                 podcastShelfTitles = podcastShelfTitles,
                 initialSearchQuery = query,
+            )
+            SettingsSection.SPONSOR_BLOCK -> com.music.bitchord.ui.screens.settings.sections.SponsorBlockSection(
+                onBack = {
+                    pendingSectionSearchQuery = null
+                    updateSection(SettingsSection.SHELVES)
+                },
+                contentPadding = contentPadding,
+            )
+            SettingsSection.LOCK_SCREEN -> com.music.bitchord.ui.screens.settings.sections.LockScreenSection(
+                onBack = { updateSection(null) },
+                contentPadding = contentPadding,
             )
             SettingsSection.PLAYER -> PlayerSection(
                 onBack = { updateSection(null) },
@@ -364,6 +427,7 @@ fun SettingsScreen(
                 initialSearchQuery = query,
             )
             SettingsSection.AUDIO -> AudioSection(
+                signedIn = signedIn,
                 onSources = onSources,
                 onEqualizer = onEqualizer,
                 onBack = { updateSection(null) },
@@ -450,6 +514,7 @@ fun SettingsScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -476,6 +541,7 @@ private fun SettingsHub(
         if (searchQuery.isBlank()) {
             listOf(
                 SettingsSection.APPEARANCE,
+                SettingsSection.LOCK_SCREEN,
                 SettingsSection.SHELVES,
                 SettingsSection.PLAYER,
                 SettingsSection.LYRICS,
@@ -493,14 +559,16 @@ private fun SettingsHub(
             val q = searchQuery.trim().lowercase()
             SettingsSection.entries.filter { section ->
                 val keywords = when (section) {
-                    SettingsSection.APPEARANCE -> "appearance theme dark light oled black liquid glass dock style dock bar customisation customization navigation bar tabs reorder miniplayer cover player style keep screen on awake timeout sleep display indefinitely"
+                    SettingsSection.APPEARANCE -> "appearance theme dark light oled black liquid glass dock style dock bar customisation customization navigation bar tabs reorder miniplayer cover player style keep screen on awake timeout sleep display indefinitely artist signatures signature api url autograph handwritten"
                     SettingsSection.COVER -> "cover artwork animation fade 3d canvas spotify fullscreen"
                     SettingsSection.MINIPLAYER -> "miniplayer timeline animation og circle aurora wave silk pill progress"
                     SettingsSection.PLAYER_STYLE -> "player style wave progress scrubber og wave aurora silk audio graph"
-                    SettingsSection.SHELVES -> "preferences your preferences content shelves home your space speed dial quick picks top picks remixes videos arrangement customize melody replay hide show library square prefer music swipe"
+                    SettingsSection.SHELVES -> "preferences your preferences content shelves home your space speed dial quick picks top picks remixes videos arrangement customize melody replay hide show library square prefer music swipe sponsorblock"
+                    SettingsSection.SPONSOR_BLOCK -> "sponsorblock sponsor skip segment intro outro non-music selfpromo interaction preview filler"
+                    SettingsSection.LOCK_SCREEN -> "lock screen lockscreen overlay clock large compact seekbar animated artwork tall flashlight quick actions keep awake"
                     SettingsSection.PLAYER -> "playback player queue lyrics miniplayer animation speed expand minimize fast smooth artwork sleeve full bleed canvas spotify mesh gradient volume bar song status seek nerd stats play along chord neural onnx model"
                     SettingsSection.LYRICS -> "lyrics typography font style scale size alignment center left sync syllable source translation"
-                    SettingsSection.AUDIO -> "audio quality streaming wifi cellular crossfade smart fade automix dolby atmos spatial equalizer usb dac loudness normalization silence smooth pause play resume fade extra low volume quiet 85% hide ai music artificial slop filter"
+                    SettingsSection.AUDIO -> "audio quality streaming wifi cellular premium opus 256 774 crossfade smart fade automix dolby atmos spatial equalizer usb dac loudness normalization silence smooth pause play resume fade extra low volume quiet 85% hide ai music artificial slop filter betterytalgo algorithm youtube up next"
                     SettingsSection.DOWNLOADS -> "downloads save custom location offline lyrics folder quality wifi"
                     SettingsSection.LOCAL_MUSIC -> "local music folder device audio filter recording wav"
                     SettingsSection.STORAGE -> "storage cache clear limit download offline backup restore export import"
@@ -508,9 +576,9 @@ private fun SettingsHub(
                     SettingsSection.DRIVE_BACKUP -> "google drive backup cloud sync identity restore devices"
                     SettingsSection.DRIVE_DEVICES -> "google drive devices restore device"
                     SettingsSection.ADVANCED_PERFORMANCE -> "advance advanced experimental performance 120hz refresh rate display smoothness reduce blur reduce animations live previews preview automix cpu nerd stats diagnostics enable logging log crash bug report"
-                    SettingsSection.SUPPORT -> "support community reddit r/chordplay subreddit feedback github code4nigel repository developer profile shivanshu yadav extra chordplay message welcome setup onboarding pass"
+                    SettingsSection.SUPPORT -> "support community reddit r/chordplay subreddit feedback github code4nigel repository developer profile shivanshu yadav extra chordplay message welcome setup onboarding pass app icon custom icon launcher"
                     SettingsSection.LANGUAGE -> "language location country region app language locale translate english"
-                    SettingsSection.INTEGRATIONS -> "account sign in out google youtube music scrobble last.fm lastfm listenbrainz listen together discord rpc spotify"
+                    SettingsSection.INTEGRATIONS -> "account sign in out google youtube music premium opus 256 774 scrobble last.fm lastfm listenbrainz listen together discord rpc spotify"
                     SettingsSection.ABOUT -> "miscellaneous about chordplay version updates release notes github developer licenses open source credits notices third party bitchord upstream replay welcome setup onboarding"
                 }
                 keywords.contains(q) || section.name.lowercase().contains(q)
@@ -602,29 +670,32 @@ private fun SettingsHub(
                         .padding(horizontal = 16.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (signedIn && account != null && !account.thumbnailUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = account.thumbnailUrl,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape),
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AccountCircle,
+                    Box(contentAlignment = Alignment.Center) {
+                        if (signedIn && account != null && !account.thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = account.thumbnailUrl,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape),
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         }
+                        WinterSantaHatOverlay(avatarSize = 38.dp)
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
@@ -1038,9 +1109,27 @@ private fun OfflineModeQuickRow() {
 
 @Composable
 private fun LiquidGlassQuickSection() {
-    val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
+    val surfaceStyle by AppSettings.surfaceStyle.collectAsStateWithLifecycle()
+    val syncToNowPlaying by AppSettings.syncSurfaceStyleToNowPlaying.collectAsStateWithLifecycle()
+    val nowPlayingSurfaceStyle by AppSettings.nowPlayingSurfaceStyle.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val liquidGlassIntensity by AppSettings.liquidGlassIntensity.collectAsStateWithLifecycle()
+    val opticalGlassV3Blur by AppSettings.opticalGlassV3Blur.collectAsStateWithLifecycle()
+    val opticalGlassV3Depth by AppSettings.opticalGlassV3Depth.collectAsStateWithLifecycle()
+    val adaptiveDockBlurIntensity by AppSettings.adaptiveDockBlurIntensity.collectAsStateWithLifecycle()
     val glassSupported = isGlassSupported()
+    val activeNowPlayingStyle = if (syncToNowPlaying) surfaceStyle else nowPlayingSurfaceStyle
+    val anyLiquidLike = surfaceStyle.isLiquidLike || activeNowPlayingStyle.isLiquidLike
+    val anyGlassV3 = surfaceStyle == com.music.bitchord.data.settings.SurfaceStyle.OPTICAL_GLASS_V3 ||
+        activeNowPlayingStyle == com.music.bitchord.data.settings.SurfaceStyle.OPTICAL_GLASS_V3
+    val anyFrost = surfaceStyle == com.music.bitchord.data.settings.SurfaceStyle.FROST ||
+        activeNowPlayingStyle == com.music.bitchord.data.settings.SurfaceStyle.FROST ||
+        (anyLiquidLike && !glassSupported)
+    val subtitle = when {
+        reduceDynamicBlur -> stringResource(R.string.surface_style_blur_reduced)
+        surfaceStyle.isLiquidLike && !glassSupported -> stringResource(R.string.surface_style_unavailable)
+        else -> surfaceStyle.localizedDescription()
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1067,35 +1156,93 @@ private fun LiquidGlassQuickSection() {
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.liquid_glass),
+                    text = stringResource(R.string.surface_style),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                 )
                 Text(
-                    text = if (glassSupported) stringResource(R.string.glass_refraction_desc) else stringResource(R.string.liquid_glass_unavailable),
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
+        }
+
+        SurfaceStyleChipRow(
+            options = com.music.bitchord.data.settings.SurfaceStyle.entries.map { it.localizedLabel() },
+            selectedIndex = com.music.bitchord.data.settings.SurfaceStyle.entries.indexOf(surfaceStyle),
+            onSelect = { index ->
+                AppSettings.setSurfaceStyle(com.music.bitchord.data.settings.SurfaceStyle.entries[index])
+            },
+            modifier = Modifier.padding(top = 10.dp),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp)
+                .clickable { AppSettings.setSyncSurfaceStyleToNowPlaying(!syncToNowPlaying) },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = stringResource(R.string.surface_style_sync_now_playing),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.surface_style_sync_now_playing_desc),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             IosSwitch(
-                checked = liquidGlass,
-                onCheckedChange = AppSettings::setLiquidGlass,
-                enabled = glassSupported,
+                checked = syncToNowPlaying,
+                onCheckedChange = AppSettings::setSyncSurfaceStyleToNowPlaying,
             )
         }
 
         AnimatedVisibility(
-            visible = liquidGlass && glassSupported,
+            visible = !syncToNowPlaying,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically(),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp, start = 52.dp),
+                    .padding(top = 10.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.now_playing_surface_style),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SurfaceStyleChipRow(
+                    options = com.music.bitchord.data.settings.SurfaceStyle.entries.map { it.localizedLabel() },
+                    selectedIndex = com.music.bitchord.data.settings.SurfaceStyle.entries.indexOf(nowPlayingSurfaceStyle),
+                    onSelect = { index ->
+                        AppSettings.setNowPlayingSurfaceStyle(com.music.bitchord.data.settings.SurfaceStyle.entries[index])
+                    },
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = anyLiquidLike && glassSupported && !reduceDynamicBlur,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1118,6 +1265,99 @@ private fun LiquidGlassQuickSection() {
                     value = liquidGlassIntensity,
                     onValueChange = AppSettings::setLiquidGlassIntensity,
                     valueRange = 0.1f..1f,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = anyGlassV3 && glassSupported && !reduceDynamicBlur,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.glass_depth),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "${(opticalGlassV3Depth * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                ChordPlaySlider(
+                    value = opticalGlassV3Depth,
+                    onValueChange = AppSettings::setOpticalGlassV3Depth,
+                    valueRange = 0f..1f,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Blur Strength",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "${(opticalGlassV3Blur * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                ChordPlaySlider(
+                    value = opticalGlassV3Blur,
+                    onValueChange = AppSettings::setOpticalGlassV3Blur,
+                    valueRange = 0f..1f,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = anyFrost && !reduceDynamicBlur,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.frost_blur_intensity),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "${(adaptiveDockBlurIntensity * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                ChordPlaySlider(
+                    value = adaptiveDockBlurIntensity,
+                    onValueChange = AppSettings::setAdaptiveDockBlurIntensity,
+                    valueRange = 0f..1f,
                 )
             }
         }
@@ -1230,20 +1470,20 @@ private fun rememberGlobalSettings(): List<GlobalSettingItem> {
             keywords = listOf("scale", "density", "compact", "grid"),
         ),
         GlobalSettingItem(
+            title = stringResource(R.string.surface_style),
+            subtitle = stringResource(R.string.surface_style_frost_desc),
+            section = SettingsSection.APPEARANCE,
+            icon = Icons.Rounded.WaterDrop,
+            queryTarget = stringResource(R.string.surface_style),
+            keywords = listOf("surface", "style", "liquid", "glass", "frost", "frosted", "acrylic", "solid", "matte", "intensity", "refraction", "blur"),
+        ),
+        GlobalSettingItem(
             title = stringResource(R.string.dock_style),
             subtitle = stringResource(R.string.adaptive_dock_blur),
             section = SettingsSection.APPEARANCE,
             icon = Icons.Rounded.ViewAgenda,
-            queryTarget = stringResource(R.string.adaptive_dock_blur),
+            queryTarget = stringResource(R.string.dock_style),
             keywords = listOf("dock", "adaptive", "blur", "intensity", "frost"),
-        ),
-        GlobalSettingItem(
-            title = stringResource(R.string.liquid_glass),
-            subtitle = stringResource(R.string.liquid_glass_subtitle),
-            section = SettingsSection.APPEARANCE,
-            icon = Icons.Rounded.WaterDrop,
-            queryTarget = stringResource(R.string.liquid_glass),
-            keywords = listOf("liquid", "glass", "intensity", "refraction", "water", "blur"),
         ),
         GlobalSettingItem(
             title = stringResource(R.string.nav_bar_tabs),
@@ -1251,7 +1491,7 @@ private fun rememberGlobalSettings(): List<GlobalSettingItem> {
             section = SettingsSection.APPEARANCE,
             icon = Icons.Rounded.ViewWeek,
             queryTarget = stringResource(R.string.nav_bar_tabs),
-            keywords = listOf("dock bar customisation", "dock bar customization", "navigation", "bar", "tabs", "reorder", "hide", "home", "radio", "library"),
+            keywords = listOf("customize dock bar", "customise dock bar", "dock bar customisation", "dock bar customization", "navigation", "bar", "tabs", "reorder", "hide", "home", "radio", "library"),
         ),
         GlobalSettingItem(
             title = stringResource(R.string.reduce_dynamic_blur),
@@ -1284,6 +1524,22 @@ private fun rememberGlobalSettings(): List<GlobalSettingItem> {
             icon = Icons.Rounded.WbSunny,
             queryTarget = stringResource(R.string.keep_screen_on),
             keywords = listOf("keep screen on", "screen", "awake", "timeout", "display", "sleep", "indefinitely"),
+        ),
+        GlobalSettingItem(
+            title = stringResource(R.string.artist_signatures),
+            subtitle = stringResource(R.string.artist_signatures_subtitle),
+            section = SettingsSection.APPEARANCE,
+            icon = Icons.Rounded.AutoAwesome,
+            queryTarget = stringResource(R.string.artist_signatures),
+            keywords = listOf("signature", "signatures", "autograph", "artist", "handwritten", "api"),
+        ),
+        GlobalSettingItem(
+            title = stringResource(R.string.artist_signatures_url),
+            subtitle = stringResource(R.string.artist_signatures),
+            section = SettingsSection.APPEARANCE,
+            icon = Icons.Rounded.Link,
+            queryTarget = stringResource(R.string.artist_signatures_url),
+            keywords = listOf("signature", "signatures", "url", "api", "endpoint", "artist"),
         ),
         GlobalSettingItem(
             title = stringResource(R.string.enable_logging),
@@ -1391,15 +1647,7 @@ private fun rememberGlobalSettings(): List<GlobalSettingItem> {
             section = SettingsSection.PLAYER,
             icon = Icons.Rounded.GraphicEq,
             queryTarget = stringResource(R.string.player_layout),
-            keywords = listOf("modern ambient", "vinyl turntable", "layout"),
-        ),
-        GlobalSettingItem(
-            title = stringResource(R.string.breathing_artwork_aura),
-            subtitle = stringResource(R.string.breathing_artwork_aura_desc),
-            section = SettingsSection.PLAYER,
-            icon = Icons.Rounded.Animation,
-            queryTarget = stringResource(R.string.breathing_artwork_aura),
-            keywords = listOf("aura", "breathing", "glow", "ambient"),
+            keywords = listOf("waveplay", "modern ambient", "vinyl turntable", "layout"),
         ),
         GlobalSettingItem(
             title = stringResource(R.string.cover_animation),
@@ -1443,14 +1691,6 @@ private fun rememberGlobalSettings(): List<GlobalSettingItem> {
             icon = Icons.Rounded.TouchApp,
             queryTarget = stringResource(R.string.tap_artwork_toggle_fullscreen),
             keywords = listOf("tap", "artwork", "toggle", "full bleed", "full screen", "cover"),
-        ),
-        GlobalSettingItem(
-            title = stringResource(R.string.legacy_mesh_gradient),
-            subtitle = stringResource(R.string.legacy_mesh_gradient_subtitle),
-            section = SettingsSection.PLAYER,
-            icon = Icons.Rounded.Gradient,
-            queryTarget = stringResource(R.string.legacy_mesh_gradient),
-            keywords = listOf("mesh", "gradient", "blobs", "v1.5"),
         ),
         GlobalSettingItem(
             title = stringResource(R.string.animated_cover_art),
@@ -1623,6 +1863,14 @@ private fun rememberGlobalSettings(): List<GlobalSettingItem> {
             icon = Icons.Rounded.SignalCellularAlt,
             queryTarget = stringResource(R.string.on_mobile_data),
             keywords = listOf("cellular", "mobile data", "quality", "bitrate"),
+        ),
+        GlobalSettingItem(
+            title = stringResource(R.string.youtube_premium_audio),
+            subtitle = stringResource(R.string.youtube_premium_audio_subtitle),
+            section = SettingsSection.AUDIO,
+            icon = Icons.Rounded.AutoAwesome,
+            queryTarget = stringResource(R.string.youtube_premium_audio),
+            keywords = listOf("youtube", "premium", "opus", "256", "774", "quality", "streaming"),
         ),
         GlobalSettingItem(
             title = stringResource(R.string.dolby_atmos),

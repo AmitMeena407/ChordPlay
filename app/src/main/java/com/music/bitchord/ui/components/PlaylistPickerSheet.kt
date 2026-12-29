@@ -51,15 +51,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.rounded.Add
@@ -68,6 +69,7 @@ import kotlinx.coroutines.delay
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.ui.screens.LibrarySortMenu
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.SurfaceStyle
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import java.util.concurrent.ConcurrentHashMap
@@ -98,6 +100,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -153,11 +156,13 @@ internal fun PlaylistPickerSheet(
     collectionSongs: List<Song> = emptyList(),
     excludePlaylistId: String? = null,
     membership: PlaylistPickerMembershipState = PlaylistPickerMembershipState(),
+    isSignedIn: Boolean = true,
+    onCreateLocal: ((String) -> Unit)? = null,
 ) {
     val chordplayPlaylistIds by AppSettings.chordplayPlaylistIds.collectAsStateWithLifecycle()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
-    val glassSupported = isGlassSupported() && !reduceDynamicBlur
+    val liquidGlass = rememberEffectiveSurfaceStyle() != SurfaceStyle.SOLID
+    val glassSupported = true
     val haptics = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -190,6 +195,9 @@ internal fun PlaylistPickerSheet(
         }
     }
 
+    val isLocalOnlyTarget = song?.isLocalOnly == true ||
+        (collectionSongs.isNotEmpty() && collectionSongs.all { it.isLocalOnly })
+
     val cleanExclude = excludePlaylistId?.removePrefix("VL")?.removePrefix("local:playlist:")
     val filteredByExclusion = remember(playlists, excludePlaylistId) {
         if (excludePlaylistId.isNullOrBlank()) playlists
@@ -199,9 +207,21 @@ internal fun PlaylistPickerSheet(
         }
     }
 
-    val displayedPlaylists = remember(filteredByExclusion, playlistSearchQuery) {
-        if (playlistSearchQuery.isBlank()) filteredByExclusion
-        else filteredByExclusion.filter { it.title.contains(playlistSearchQuery, ignoreCase = true) }
+    val compatiblePlaylists = remember(filteredByExclusion, isLocalOnlyTarget, localPlaylists) {
+        if (!isLocalOnlyTarget) {
+            filteredByExclusion
+        } else {
+            val localIds = localPlaylists.mapTo(hashSetOf()) { it.id }
+            filteredByExclusion.filter { pl ->
+                val rawId = pl.playlistId.removePrefix("VL").removePrefix("local:playlist:")
+                pl.playlistId.startsWith("local:playlist:") || rawId in localIds
+            }
+        }
+    }
+
+    val displayedPlaylists = remember(compatiblePlaylists, playlistSearchQuery) {
+        if (playlistSearchQuery.isBlank()) compatiblePlaylists
+        else compatiblePlaylists.filter { it.title.contains(playlistSearchQuery, ignoreCase = true) }
     }
 
     val sortedPlaylists = remember(displayedPlaylists, pinnedPlaylists, sortOrder, initiallyPresent) {
@@ -227,7 +247,10 @@ internal fun PlaylistPickerSheet(
                 }
                 byDate.sortedWith(pinnedComparator)
             }
-            LibrarySort.DEFAULT -> displayedPlaylists.sortedWith(
+            LibrarySort.DEFAULT,
+            LibrarySort.RECENTLY_PLAYED,
+            LibrarySort.MOST_PLAYED,
+            LibrarySort.RECENTLY_MODIFIED -> displayedPlaylists.sortedWith(
                 inPlaylistComparator.then(pinnedComparator)
             )
         }
@@ -279,6 +302,9 @@ internal fun PlaylistPickerSheet(
             onBack = if (startCreating) null else ({ creating = false }),
             onCreate = onCreate,
             onDismiss = onDismiss,
+            isLocalOnly = isLocalOnlyTarget,
+            isSignedIn = isSignedIn,
+            onCreateLocal = onCreateLocal,
             modifier = sheetModifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)),
@@ -1204,85 +1230,25 @@ private fun PlaylistRow(
                 )
             }
         }
-        Spacer(Modifier.width(8.dp))
-        when {
-            selected && wasInitiallyThere -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color(0xFF34C759).copy(alpha = 0.16f))
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = Color(0xFF34C759),
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.in_playlist),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF34C759),
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-            }
-            !selected && wasInitiallyThere -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.16f))
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.RemoveCircleOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.will_remove),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-            }
-            selected && !wasInitiallyThere -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.will_add),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-            }
+        Spacer(Modifier.width(12.dp))
+        val bookmarkIcon = if (selected) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder
+        val bookmarkTint = when {
+            selected && !wasInitiallyThere -> MaterialTheme.colorScheme.primary
+            selected && wasInitiallyThere -> MaterialTheme.colorScheme.onBackground
+            !selected && wasInitiallyThere -> MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
         }
         Icon(
-            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-            contentDescription = null,
-            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            imageVector = bookmarkIcon,
+            contentDescription = stringResource(
+                when {
+                    selected && wasInitiallyThere -> R.string.in_playlist
+                    selected && !wasInitiallyThere -> R.string.will_add
+                    !selected && wasInitiallyThere -> R.string.will_remove
+                    else -> R.string.add_to_playlist
+                },
+            ),
+            tint = bookmarkTint,
             modifier = Modifier.size(24.dp),
         )
     }
@@ -1295,15 +1261,21 @@ internal fun NewPlaylistForm(
     modifier: Modifier = Modifier,
     onDismiss: (() -> Unit)? = null,
     title: String? = null,
+    isLocalOnly: Boolean = false,
+    isSignedIn: Boolean = true,
+    onCreateLocal: ((String) -> Unit)? = null,
     additionalOptions: @Composable () -> Unit = {},
 ) {
     var name by remember { mutableStateOf("") }
     var privacy by remember { mutableStateOf(PlaylistPrivacy.PRIVATE) }
+    var createLocal by remember(isLocalOnly, isSignedIn, onCreateLocal) {
+        mutableStateOf((isLocalOnly || !isSignedIn) && onCreateLocal != null)
+    }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
-    val glassSupported = isGlassSupported() && !reduceDynamicBlur
+    val liquidGlass = rememberEffectiveSurfaceStyle() != SurfaceStyle.SOLID
+    val glassSupported = true
 
     // The form exists to be typed into; opening it with the keyboard already
     // up saves the tap that would otherwise always follow.
@@ -1312,7 +1284,11 @@ internal fun NewPlaylistForm(
     val submit: () -> Unit = {
         if (name.isNotBlank()) {
             focusManager.clearFocus()
-            onCreate(name, privacy)
+            if (createLocal && onCreateLocal != null) {
+                onCreateLocal(name)
+            } else {
+                onCreate(name, privacy)
+            }
         }
     }
 
@@ -1350,9 +1326,14 @@ internal fun NewPlaylistForm(
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = stringResource(R.string.saved_to_youtube_music_account),
+                    text = stringResource(
+                        if (createLocal) R.string.saved_on_device else R.string.saved_to_youtube_music_account,
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    minLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (onDismiss != null) {
@@ -1447,29 +1428,42 @@ internal fun NewPlaylistForm(
             }
         }
 
-        Text(
-            text = stringResource(R.string.who_can_see_it).uppercase(Locale.getDefault()),
-            style = MaterialTheme.typography.labelSmall.copy(
-                letterSpacing = 1.sp,
-                fontWeight = FontWeight.Bold,
-            ),
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 22.dp, top = 4.dp, bottom = 8.dp),
-        )
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PlaylistPrivacy.entries.forEach { option ->
-                PrivacyPill(
-                    icon = option.icon,
-                    label = option.label,
-                    selected = option == privacy,
-                    onClick = { privacy = option },
-                )
+        if ((!isLocalOnly && isSignedIn) || onCreateLocal == null) {
+            Text(
+                text = stringResource(R.string.who_can_see_it).uppercase(Locale.getDefault()),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 22.dp, top = 4.dp, bottom = 8.dp),
+            )
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PlaylistPrivacy.entries.forEach { option ->
+                    PrivacyPill(
+                        icon = option.icon,
+                        label = option.label,
+                        selected = !createLocal && option == privacy,
+                        onClick = {
+                            createLocal = false
+                            privacy = option
+                        },
+                    )
+                }
+                if (onCreateLocal != null) {
+                    PrivacyPill(
+                        icon = Icons.Rounded.Smartphone,
+                        label = stringResource(R.string.playlist_type_local),
+                        selected = createLocal,
+                        onClick = { createLocal = true },
+                    )
+                }
             }
         }
 
@@ -1522,8 +1516,8 @@ internal fun RenamePlaylistForm(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
-    val glassSupported = isGlassSupported() && !reduceDynamicBlur
+    val liquidGlass = rememberEffectiveSurfaceStyle() != SurfaceStyle.SOLID
+    val glassSupported = true
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -1686,31 +1680,43 @@ private fun PrivacyPill(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
-    val glassSupported = isGlassSupported() && !reduceDynamicBlur
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val content = if (selected) {
         MaterialTheme.colorScheme.onPrimary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val pillBackground = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else if (isDark) {
+        Color.White.copy(alpha = 0.10f)
+    } else {
+        Color.Black.copy(alpha = 0.06f)
+    }
+    val pillBorder = remember(selected, isDark) {
+        if (selected) {
+            Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+        } else if (isDark) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.24f),
+                    Color.White.copy(alpha = 0.08f),
+                ),
+            )
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.65f),
+                    Color.Black.copy(alpha = 0.10f),
+                ),
+            )
+        }
+    }
     Row(
         modifier = Modifier
             .clip(CircleShape)
-            .then(
-                if (selected) {
-                    Modifier.background(MaterialTheme.colorScheme.primary)
-                } else if (liquidGlass && glassSupported) {
-                    Modifier.lightweightLiquidGlass(
-                        shape = CircleShape,
-                        fallbackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    )
-                } else {
-                    Modifier
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape)
-                }
-            )
+            .background(pillBackground, CircleShape)
+            .border(0.75.dp, pillBorder, CircleShape)
             .clickable(onClick = onClick)
             .padding(start = 14.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

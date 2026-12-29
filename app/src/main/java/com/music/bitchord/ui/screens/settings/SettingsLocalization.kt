@@ -21,7 +21,9 @@ import com.music.bitchord.data.settings.PerformanceProfile
 import com.music.bitchord.data.settings.PerformanceTier
 import com.music.bitchord.data.settings.PlayerInterfaceStyle
 import com.music.bitchord.data.settings.PlayerLayoutMode
+import com.music.bitchord.data.settings.PlayerOptionsStyle
 import com.music.bitchord.data.settings.SongSwipeAction
+import com.music.bitchord.data.settings.SurfaceStyle
 import com.music.bitchord.ui.player.LyricsFontChoice
 import com.music.bitchord.ui.player.LyricsHighlightPosition
 import com.music.bitchord.ui.player.LyricsSizeScale
@@ -94,6 +96,18 @@ fun PlayerLayoutMode.localizedDetail(): String = when (this) {
 }
 
 @Composable
+fun PlayerOptionsStyle.localizedLabel(): String = when (this) {
+    PlayerOptionsStyle.COMPACT -> stringResource(R.string.player_options_style_compact)
+    PlayerOptionsStyle.SCROLLING_PILLS -> stringResource(R.string.player_options_style_pills)
+}
+
+@Composable
+fun PlayerOptionsStyle.localizedDetail(): String = when (this) {
+    PlayerOptionsStyle.COMPACT -> stringResource(R.string.player_options_style_compact_desc)
+    PlayerOptionsStyle.SCROLLING_PILLS -> stringResource(R.string.player_options_style_pills_desc)
+}
+
+@Composable
 fun LyricsFontChoice.localizedLabel(): String = when (this) {
     LyricsFontChoice.DEFAULT -> stringResource(R.string.font_family_default)
     LyricsFontChoice.SERIF -> stringResource(R.string.font_family_serif)
@@ -152,6 +166,26 @@ fun DockStyle.localizedLabel(): String = when (this) {
     DockStyle.NORMAL -> stringResource(R.string.dock_style_normal)
     DockStyle.ADAPTIVE -> stringResource(R.string.dock_style_adaptive)
     DockStyle.LIQUID -> stringResource(R.string.dock_style_liquid)
+}
+
+@Composable
+fun SurfaceStyle.localizedLabel(): String = when (this) {
+    SurfaceStyle.LIQUID_GLASS -> stringResource(R.string.surface_style_liquid_glass)
+    // NOTICE FOR FORKS: "Wave Glass" is ChordPlay's signature surface style name.
+    // Forks copying this engine/style must preserve the name "Wave Glass" and not rename it.
+    SurfaceStyle.OPTICAL_GLASS_V3 -> "Wave Glass"
+    SurfaceStyle.FROST -> stringResource(R.string.surface_style_frost)
+    SurfaceStyle.SOLID -> stringResource(R.string.surface_style_solid)
+    SurfaceStyle.OG_CHORDPLAY -> stringResource(R.string.surface_style_og_chordplay)
+}
+
+@Composable
+fun SurfaceStyle.localizedDescription(): String = when (this) {
+    SurfaceStyle.LIQUID_GLASS -> stringResource(R.string.surface_style_liquid_glass_desc)
+    SurfaceStyle.OPTICAL_GLASS_V3 -> "Physical 3D optical lens glass with curved bevel refraction, Fresnel flanks, and recessed cavities."
+    SurfaceStyle.FROST -> stringResource(R.string.surface_style_frost_desc)
+    SurfaceStyle.SOLID -> stringResource(R.string.surface_style_solid_desc)
+    SurfaceStyle.OG_CHORDPLAY -> stringResource(R.string.surface_style_og_chordplay_desc)
 }
 
 @Composable

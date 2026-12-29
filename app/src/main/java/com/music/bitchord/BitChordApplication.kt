@@ -22,8 +22,10 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.allowHardware
 import coil3.request.crossfade
+import coil3.svg.SvgDecoder
 import com.music.bitchord.auth.AuthStore
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.lyrics.LyricsTranslation
@@ -31,6 +33,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import com.music.bitchord.ui.player.AndroidPlayerHost
 import com.music.bitchord.ui.player.PlayerPlatform
 import com.music.bitchord.data.canvas.CanvasCache
+import com.music.bitchord.data.LocalAudioArtFetcher
 import com.music.bitchord.data.smb.SmbCoverFetcher
 import com.music.bitchord.data.webdav.WebDavCoilAuth
 import com.music.bitchord.data.canvas.SpotifyToken
@@ -49,6 +52,7 @@ import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.download.Downloads
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +95,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
                 }
             }
             com.music.bitchord.data.TrackLog.toSession(level, tag, message, error)
+            com.music.bitchord.data.diagnostics.CrashDiagnostics.recordBreadcrumb("debug.$tag", level, message)
+        }
+        com.music.bitchord.data.TrackLog.breadcrumbSink = { level, tag, message ->
+            com.music.bitchord.data.diagnostics.CrashDiagnostics.recordBreadcrumb("track.$tag", level, message)
         }
         if (!BuildConfig.DEBUG) {
             // R8 strips android.util.Log from a release build (proguard-rules.pro);
@@ -161,6 +169,14 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        com.music.bitchord.data.diagnostics.CrashDiagnostics.initIfEnabled(
+            this,
+            AppSettings.crashDiagnosticsEnabled.value,
+        )
+        com.music.bitchord.data.settings.SongAudioFx.install(this)
+        com.music.bitchord.data.CanvasAudioFixStore.install(this)
+        com.music.bitchord.data.SongMetadataFixStore.install(this)
+        com.music.bitchord.ui.components.AudioEffects.install()
         com.music.bitchord.data.NetworkMonitor.start(this)
         com.music.bitchord.data.podcasts.KnownEpisodes.init(this)
         com.music.bitchord.data.podcasts.EpisodeProgress.init(this)
@@ -187,6 +203,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // PlaybackService because the Replay page reads it from the UI side and
         // both live in this process — one owner, one directory.
         ListeningStats.init(this)
+        com.music.bitchord.data.stats.ActivityStatsStore.init(this)
         com.music.bitchord.data.stats.PeerListening.init(this)
         com.music.bitchord.data.backup.DriveBackup.init(this)
         // After AppSettings, whose switch decides whether half of it runs.
@@ -294,6 +311,28 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
     }
 
     /**
+     * Coil's own transport, separate from [Http][com.music.bitchord.data.Http]'s
+     * playback-tuned client.
+     *
+     * Wikimedia (which serves signature art) answers generic clients with HTTP 403
+     * under its User-Agent policy, so every image request carries an identifying agent.
+     */
+    private val coilHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                chain.proceed(
+                    chain.request().newBuilder()
+                        .header(
+                            "User-Agent",
+                            "ChordPlay/${BuildConfig.VERSION_NAME} (Android; +https://github.com/code4nigel/ChordPlay)",
+                        )
+                        .build(),
+                )
+            }
+            .build()
+    }
+
+    /**
      * Artwork loading, which was previously left entirely on Coil's defaults.
      *
      * The defaults aren't unreasonable, but the disk cache is sized at 2% of
@@ -313,9 +352,15 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             // the header is attached per request instead. See WebDavCoilAuth.
             .components {
                 add(WebDavCoilAuth())
+                // Covers for local/reinstalled audio tracks (Thumbnails/, embedded tags, WebM, albumart).
+                add(LocalAudioArtFetcher.Factory(this@BitChordApplication))
                 // Covers filed on the SMB share; anything else falls
                 // through to Coil's own fetchers. See SmbCoverFetcher.
                 add(SmbCoverFetcher.Factory())
+                // Artist signatures are usually SVG, which Coil needs coil-svg to decode.
+                add(SvgDecoder.Factory())
+                // Wikimedia 403s Coil's default client; see [coilHttpClient].
+                add(OkHttpNetworkFetcherFactory(callFactory = { coilHttpClient }))
             }
             .memoryCache {
                 MemoryCache.Builder()

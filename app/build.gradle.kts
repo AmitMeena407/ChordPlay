@@ -34,6 +34,11 @@ val lastfmSecret: String = (
         ?: System.getenv("LASTFM_SECRET")?.takeIf { it.isNotBlank() }
         ?: ""
     ).trim()
+val sentryDsn: String = (
+    localProps.getProperty("SENTRY_DSN")?.takeIf { it.isNotBlank() }
+        ?: System.getenv("SENTRY_DSN")?.takeIf { it.isNotBlank() }
+        ?: ""
+    ).trim()
 
 /*
  * Where Listen Together's party server lives. Not a credential — it is a public
@@ -50,7 +55,7 @@ val lastfmSecret: String = (
 val listenTogetherServer: String = (
     localProps.getProperty("LISTEN_TOGETHER_SERVER")
         ?: System.getenv("LISTEN_TOGETHER_SERVER")
-        ?: "https://bitchord-listen-together.onrender.com"
+        ?: "https://chordplay-listen-together.onrender.com"
     ).trim().trimEnd('/')
 
 /*
@@ -81,8 +86,8 @@ android {
         // Haze falls back to a translucent scrim below that.
         minSdk = 26
         targetSdk = 36
-        versionCode = 161
-        versionName = "2.3.2"
+        versionCode = 192
+        versionName = "2.3.8.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -94,14 +99,31 @@ android {
             "LISTEN_TOGETHER_SERVER",
             "\"${listenTogetherServer.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
         )
+        buildConfigField(
+            "String",
+            "SENTRY_DSN",
+            "\"${sentryDsn.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        )
     }
 
     splits {
+        val abiFilterProp = (findProperty("abiFilter") as? String)?.trim()?.lowercase().orEmpty()
         abi {
             isEnable = true
             reset()
-            include("armeabi-v7a", "arm64-v8a", "x86_64")
-            isUniversalApk = true
+            when (abiFilterProp) {
+                "arm64-v8a", "armeabi-v7a", "x86_64" -> {
+                    include(abiFilterProp)
+                    isUniversalApk = false
+                }
+                "universal" -> {
+                    isUniversalApk = true
+                }
+                else -> {
+                    include("armeabi-v7a", "arm64-v8a", "x86_64")
+                    isUniversalApk = true
+                }
+            }
         }
     }
 
@@ -321,6 +343,8 @@ dependencies {
     implementation("androidx.media3:media3-session:1.11.0")
     implementation("androidx.media3:media3-common:1.11.0")
     implementation("androidx.media3:media3-datasource-okhttp:1.11.0")
+    implementation("androidx.media3:media3-transformer:1.11.0")
+    implementation("androidx.media3:media3-effect:1.11.0")
     // Audio is progressive, but Apple serves its motion artwork as HLS — this
     // is what lets the animated sleeve play it. See CanvasArtworkPlayer.
     implementation("androidx.media3:media3-exoplayer-hls:1.11.0")
@@ -346,6 +370,7 @@ dependencies {
     // ---- Images: Coil 3 + Palette (dominant colors for the mesh gradient) ----
     implementation("io.coil-kt.coil3:coil-compose:3.0.4")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
+    implementation("io.coil-kt.coil3:coil-svg:3.0.4")
     implementation("androidx.palette:palette-ktx:1.0.0")
 
     // ---- Frosted glass / progressive blur (Telegram-style bars) ----
@@ -380,7 +405,7 @@ dependencies {
     implementation("io.ktor:ktor-client-websockets:3.5.2")
 
     // ---- YouTube stream extraction: live-benchmarked client catalog + cipher tiers ----
-    implementation("com.github.MetrolistGroup.innertubex:innertubex-android:v0.11.7")
+    implementation("com.github.MetrolistGroup.innertubex:innertubex-android:v0.14.0")
 
     // ---- Stream resolution: NewPipe solves YouTube's signature + `n` throttling ----
     // Pinned to v0.26.3, not the newer v0.26.4: v0.26.4's player-JS parser fails with
@@ -423,6 +448,9 @@ dependencies {
     implementation("com.google.android.gms:play-services-cast-framework:22.2.0")
     implementation("com.google.android.gms:play-services-auth:21.3.0")
     implementation("androidx.mediarouter:mediarouter:1.8.1")
+
+    // ---- Opt-in crash & ANR diagnostics (never auto-initialized) ----
+    implementation("io.sentry:sentry-android:7.20.0")
 
     testImplementation("junit:junit:4.13.2")
     // A real HTTP server for the addon tests. The addon protocol is entirely

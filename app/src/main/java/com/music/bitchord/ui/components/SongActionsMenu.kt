@@ -14,7 +14,6 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -29,40 +28,43 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlaylistRemove
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.outlined.HeartBroken
 import androidx.compose.material.icons.rounded.HeartBroken
-import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,7 +72,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -83,18 +84,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.music.bitchord.R
+import com.music.bitchord.data.CanvasAudioFixes
+import com.music.bitchord.data.SongMetadataFixes
+import com.music.bitchord.data.canvas.CanvasRepository
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.ShelfItem
@@ -105,15 +103,11 @@ import com.music.bitchord.data.settings.VideoQuality
 import com.music.bitchord.data.webdav.WebDavUploads
 import com.music.bitchord.download.DownloadState
 import com.music.bitchord.download.Downloads
-import com.music.bitchord.playback.SleepTimer
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.icons.BitChordIcons
-import com.music.bitchord.ui.player.ThinSlider
 import com.music.bitchord.ui.theme.ArtworkPalette
 import com.music.bitchord.ui.theme.rememberArtworkPalette
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 /**
  * Long-press & 3-dot floating menu for a track, styled in the modern iOS-like frosted popover layout.
@@ -157,6 +151,10 @@ fun SongActionsMenu(
     onShare: (() -> Unit)? = null,
     onCopyLog: (() -> Unit)? = null,
     onLyricsOffset: (() -> Unit)? = null,
+    onOpenAudioEffects: (() -> Unit)? = null,
+    showSongFixes: Boolean = false,
+    onDismissMenu: (() -> Unit)? = null,
+    onOpenComments: (() -> Unit)? = null,
     onAutomixOverview: (() -> Unit)? = null,
     resolvingLinks: Boolean = false,
 ) {
@@ -194,6 +192,7 @@ fun SongActionsMenu(
     val disliked = likeStatus == LikeStatus.DISLIKE
     val isOffline = song.localUri != null
 
+    val context = LocalContext.current
     val pinnedSpeedDial by AppSettings.pinnedSpeedDialItems.collectAsStateWithLifecycle()
     val isSpeedDialPinned = remember(pinnedSpeedDial, song.videoId) {
         AppSettings.isSpeedDialPinned(song.videoId)
@@ -227,7 +226,7 @@ fun SongActionsMenu(
                 }
                 shareAction?.let {
                     IosMenuQuickAction(
-                        icon = Icons.Rounded.Share,
+                        icon = Icons.Rounded.IosShare,
                         label = stringResource(R.string.share),
                         onClick = it,
                     )
@@ -314,7 +313,7 @@ fun SongActionsMenu(
                 value = if (isSpeedDialPinned) "Pinned" else null,
                 accent = palette.accent,
                 onClick = {
-                    AppSettings.togglePinSpeedDial(
+                    val nowPinned = AppSettings.togglePinSpeedDial(
                         ShelfItem(
                             title = song.title,
                             subtitle = song.artist,
@@ -324,7 +323,13 @@ fun SongActionsMenu(
                             isVideo = song.isVideo || song.isLive,
                             isLive = song.isLive,
                             liveViewersText = song.liveViewersText,
-                        )
+                        ),
+                    )
+                    DialToasts.show(
+                        context.getString(
+                            if (nowPinned) R.string.toast_speed_dial_pinned else R.string.toast_speed_dial_unpinned,
+                        ),
+                        if (nowPinned) ToastGlyph.DONE else ToastGlyph.REMOVED,
                     )
                 },
             )
@@ -357,7 +362,10 @@ fun SongActionsMenu(
                     icon = Icons.Rounded.VisibilityOff,
                     label = stringResource(R.string.hide_from_your_space),
                     accent = palette.accent,
-                    onClick = { AppSettings.hideFromSpeedDial(songShelfItem) },
+                    onClick = {
+                        AppSettings.hideFromSpeedDial(songShelfItem)
+                        DialToasts.show(context.getString(R.string.toast_speed_dial_hidden), ToastGlyph.REMOVED)
+                    },
                 )
             }
         }
@@ -444,6 +452,16 @@ fun SongActionsMenu(
 
         // Group 6: Utilities
         if (startsGroup()) IosMenuSeparator()
+        if (!isOffline) {
+            onOpenComments?.let {
+                ActionRow(
+                    icon = Icons.Rounded.ChatBubbleOutline,
+                    label = stringResource(R.string.comments),
+                    accent = palette.accent,
+                    onClick = it,
+                )
+            }
+        }
         ActionRow(
             icon = Icons.Rounded.Info,
             label = stringResource(R.string.song_info),
@@ -458,6 +476,138 @@ fun SongActionsMenu(
                 value = sleepTimerStatus(),
                 accent = palette.accent,
             ) { pickingSleepTimer = true }
+        }
+        onOpenAudioEffects?.let {
+            ActionRow(
+                icon = Icons.Rounded.Tune,
+                label = stringResource(R.string.audio_effects),
+                accent = palette.accent,
+                onClick = it,
+            )
+        }
+        if (showSongFixes) {
+            val canvasFixes by CanvasAudioFixes.state.collectAsStateWithLifecycle()
+            val metadataFixes by SongMetadataFixes.fixes.collectAsStateWithLifecycle()
+            val canFixDetails = remember(song.videoId, song.localUri) { SongMetadataFixes.canFix(song) }
+            val hasDetailsFix = remember(metadataFixes, song.videoId, song.localUri) {
+                SongMetadataFixes.fixOf(song) != null
+            }
+            val usingAlbumArt = song.videoId in canvasFixes.albumArtCanvas
+            val artInk = CanvasAudioFixes.lyricInkOf(canvasFixes, song.videoId, overCanvas = false)
+            val canvasInk = CanvasAudioFixes.lyricInkOf(canvasFixes, song.videoId, overCanvas = true)
+
+            fun inkLabel(ink: CanvasAudioFixes.LyricInk?): Int = when (ink) {
+                null -> R.string.lyrics_text_auto
+                CanvasAudioFixes.LyricInk.LIGHT -> R.string.lyrics_text_light
+                CanvasAudioFixes.LyricInk.DARK -> R.string.lyrics_text_dark
+            }
+
+            fun nextInk(ink: CanvasAudioFixes.LyricInk?): CanvasAudioFixes.LyricInk? = when (ink) {
+                null -> CanvasAudioFixes.LyricInk.LIGHT
+                CanvasAudioFixes.LyricInk.LIGHT -> CanvasAudioFixes.LyricInk.DARK
+                CanvasAudioFixes.LyricInk.DARK -> null
+            }
+
+            if (startsGroup()) IosMenuSeparator()
+            if (song.localUri == null && song.videoId.isNotBlank()) {
+                ActionRow(
+                    icon = Icons.Rounded.LibraryMusic,
+                    label = stringResource(R.string.song_fix_find_song),
+                    accent = palette.accent,
+                    onClick = {
+                        onDismissMenu?.invoke()
+                        SongFixRequests.open(SongFixRequests.Kind.SONG, song)
+                    },
+                )
+            }
+            if (song.videoId.isNotBlank()) {
+                ActionRow(
+                    icon = Icons.Rounded.VideoLibrary,
+                    label = stringResource(R.string.song_fix_find_video),
+                    accent = palette.accent,
+                    onClick = {
+                        onDismissMenu?.invoke()
+                        SongFixRequests.open(SongFixRequests.Kind.VIDEO, song)
+                    },
+                )
+            }
+            if (canFixDetails) {
+                ActionRow(
+                    icon = Icons.Rounded.EditNote,
+                    label = stringResource(R.string.song_fix_find_details),
+                    accent = palette.accent,
+                    onClick = {
+                        onDismissMenu?.invoke()
+                        SongFixRequests.open(SongFixRequests.Kind.DETAILS, song)
+                    },
+                )
+            }
+            if (hasDetailsFix) {
+                ActionRow(
+                    icon = Icons.Rounded.Restore,
+                    label = stringResource(R.string.song_fix_restore_details),
+                    accent = palette.accent,
+                    onClick = {
+                        onDismissMenu?.invoke()
+                        SongFixRequests.open(SongFixRequests.Kind.RESTORE_DETAILS, song)
+                    },
+                )
+            }
+            if (!song.albumName.isNullOrBlank() || usingAlbumArt) {
+                val toggleAlbumArt = {
+                    if (usingAlbumArt) {
+                        CanvasAudioFixes.clearAlbumArt(song.videoId)
+                        CanvasRepository.forget(song)
+                    } else {
+                        CanvasRepository.forget(song)
+                        CanvasAudioFixes.useAlbumArt(song.videoId)
+                        DialToasts.show(context.getString(R.string.song_fix_applied_album_art), ToastGlyph.DONE)
+                    }
+                    onDismissMenu?.invoke()
+                    Unit
+                }
+                ActionRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = stringResource(R.string.song_fix_album_art),
+                    accent = palette.accent,
+                    trailing = {
+                        val switchScheme = MaterialTheme.colorScheme.copy(primary = palette.accent)
+                        MaterialTheme(colorScheme = switchScheme) {
+                            IosSwitch(
+                                checked = usingAlbumArt,
+                                onCheckedChange = { toggleAlbumArt() },
+                            )
+                        }
+                    },
+                    onClick = toggleAlbumArt,
+                )
+            }
+            if (canvasFixes.touches(song.videoId)) {
+                ActionRow(
+                    icon = Icons.Rounded.Restore,
+                    label = stringResource(R.string.reset_to_default),
+                    accent = palette.accent,
+                    onClick = {
+                        CanvasAudioFixes.reset(song.videoId)
+                        CanvasRepository.forget(song)
+                        onDismissMenu?.invoke()
+                    },
+                )
+            }
+            ActionRow(
+                icon = Icons.Rounded.Image,
+                label = stringResource(R.string.lyrics_text_over_art),
+                value = stringResource(inkLabel(artInk)),
+                accent = palette.accent,
+                onClick = { CanvasAudioFixes.setLyricInk(song.videoId, overCanvas = false, nextInk(artInk)) },
+            )
+            ActionRow(
+                icon = Icons.Rounded.Movie,
+                label = stringResource(R.string.lyrics_text_over_canvas),
+                value = stringResource(inkLabel(canvasInk)),
+                accent = palette.accent,
+                onClick = { CanvasAudioFixes.setLyricInk(song.videoId, overCanvas = true, nextInk(canvasInk)) },
+            )
         }
         onLyricsOffset?.let {
             ActionRow(
@@ -553,7 +703,12 @@ private fun DownloadRow(song: Song, palette: ArtworkPalette, isOffline: Boolean,
                 value = stringResource(R.string.delete),
                 tint = palette.accent,
                 accent = palette.accent,
-            ) { scope.launch { Downloads.delete(context, song.videoId) } }
+            ) {
+                scope.launch {
+                    Downloads.delete(context, song.videoId)
+                    DialToasts.show(context.getString(R.string.toast_download_removed), ToastGlyph.REMOVED)
+                }
+            }
         } else if (!isOffline) {
             ActionRow(
                 icon = Icons.Rounded.Download,
@@ -598,129 +753,6 @@ private fun WebDavUploadRow(
             accent = palette.accent,
             onClick = onUpload,
         )
-    }
-}
-
-@Composable
-private fun SleepTimerPicker(palette: ArtworkPalette, onBack: () -> Unit) {
-    val chosen by SleepTimer.minutes.collectAsStateWithLifecycle()
-    val afterTrack by SleepTimer.afterTrack.collectAsStateWithLifecycle()
-    val countdown = sleepTimerCountdown()
-
-    Column(Modifier.fillMaxWidth()) {
-        SleepTimerHeader(
-            title = stringResource(R.string.sleep_timer),
-            subtitle = when {
-                countdown != null -> stringResource(R.string.pause_countdown, countdown)
-                afterTrack -> stringResource(R.string.pause_after_song)
-                else -> stringResource(R.string.pause_after_a_while)
-            },
-            onBack = onBack,
-        )
-        HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
-
-        SleepOption(
-            label = stringResource(R.string.after_this_song),
-            selected = afterTrack,
-            accent = palette.accent,
-        ) {
-            SleepTimer.startAfterTrack()
-            onBack()
-        }
-        SleepTimer.PRESETS.forEach { minutes ->
-            SleepOption(
-                label = if (minutes == 60) {
-                    stringResource(R.string.one_hour)
-                } else {
-                    pluralStringResource(R.plurals.minute_count, minutes, minutes)
-                },
-                selected = minutes == chosen,
-                accent = palette.accent,
-            ) {
-                SleepTimer.start(minutes)
-                onBack()
-            }
-        }
-        if (chosen != null || afterTrack) {
-            ActionRow(Icons.Rounded.Close, stringResource(R.string.turn_off_timer), accent = palette.accent) {
-                SleepTimer.cancel()
-                onBack()
-            }
-        }
-    }
-}
-
-@Composable
-private fun SleepTimerHeader(title: String, subtitle: String, onBack: () -> Unit) {
-    val colors = iosMenuColors()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 8.dp, end = 22.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = stringResource(R.string.back),
-                tint = colors.label,
-            )
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 17.sp,
-                    lineHeight = 21.sp,
-                    letterSpacing = (-0.3).sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = colors.label,
-            )
-            Text(
-                text = subtitle,
-                fontSize = 14.sp,
-                lineHeight = 17.sp,
-                color = colors.secondaryLabel,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SleepOption(
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    onClick: () -> Unit,
-) {
-    IosMenuRow(
-        label = label,
-        icon = if (selected) Icons.Rounded.Check else null,
-        onClick = onClick,
-        iconTint = accent,
-    )
-}
-
-@Composable
-private fun sleepTimerStatus(): String? {
-    val afterTrack by SleepTimer.afterTrack.collectAsStateWithLifecycle()
-    return sleepTimerCountdown() ?: stringResource(R.string.after_this_song).takeIf { afterTrack }
-}
-
-@Composable
-private fun sleepTimerCountdown(): String? {
-    val deadline by SleepTimer.deadline.collectAsStateWithLifecycle()
-    val remaining by produceState<Long?>(initialValue = SleepTimer.remainingMs(), deadline) {
-        while (deadline != null) {
-            value = SleepTimer.remainingMs()
-            delay(1_000)
-        }
-        value = null
-    }
-    return remaining?.let {
-        val seconds = it / 1000
-        "%d:%02d".format(Locale.ROOT, seconds / 60, seconds % 60)
     }
 }
 

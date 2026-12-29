@@ -54,6 +54,28 @@ plugins {
  * `*-classes.txt` and `*-module.json` metrics).
  */
 subprojects {
+    // InnerTubeX v0.14.0 is compiled with Kotlin 2.5.0 metadata and calls newer
+    // kotlin-stdlib helpers (e.g. kotlin.internal.ThrowNoWhenBranchMatchedExceptionKt).
+    // Keep compile classpaths on kotlin-stdlib 2.3.20 so the Kotlin 2.3.20 compiler
+    // can read stdlib contracts (e.g. `use`), while letting runtime classpaths (and R8)
+    // resolve to the newer kotlin-stdlib required by InnerTubeX.
+    configurations.configureEach {
+        if (name.contains("Compile", ignoreCase = true)) {
+            resolutionStrategy {
+                force(
+                    "org.jetbrains.kotlin:kotlin-stdlib:2.3.20",
+                    "org.jetbrains.kotlin:kotlin-stdlib-common:2.3.20",
+                    "org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.3.20",
+                    "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.3.20",
+                )
+            }
+        }
+    }
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().configureEach {
+        compilerOptions {
+            freeCompilerArgs.add("-Xskip-metadata-version-check")
+        }
+    }
     plugins.withId("org.jetbrains.kotlin.plugin.compose") {
         extensions.configure<org.jetbrains.kotlin.compose.compiler.gradle.ComposeCompilerGradlePluginExtension> {
             // See the file for which types it declares stable and why.

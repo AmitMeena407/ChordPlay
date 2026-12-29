@@ -52,6 +52,52 @@ private const val SLIDE_SETTLED_PX = 0.5f
 /** How long a panel waits to be laid out before an open starts regardless. */
 private const val LAYOUT_WAIT_MS = 120L
 
+/** Fraction of total travel after which a slow pull-down dismisses (capped by dismissDistancePx). */
+internal const val PULL_DISMISS_TRAVEL_FRACTION = 0.16f
+
+/** Multiplier of flingVelocity required for a downward flick to dismiss. */
+internal const val PULL_DOWN_FLICK_FACTOR = 0.40f
+
+/** Multiplier of flingVelocity required for an upward flick to cancel dismissal. */
+internal const val PULL_UP_CANCEL_FLICK_FACTOR = 0.65f
+
+/**
+ * Pure dismissal decision for releasing a pull-down gesture on the full-screen player.
+ *
+ * - An upward flick faster than [PULL_UP_CANCEL_FLICK_FACTOR] * [flingVelocity] cancels dismissal.
+ * - Unless [suppressFlickDismiss] is set (e.g. overshoot right after scrolling inner cards),
+ *   a downward flick faster than [PULL_DOWN_FLICK_FACTOR] * [flingVelocity] dismisses immediately.
+ * - Otherwise dismissal depends on whether [held] reached min([dismissDistancePx], [travel] * [PULL_DISMISS_TRAVEL_FRACTION]).
+ *   Small upward jitter below the upward-flick threshold does not cancel a pull past distance.
+ */
+internal fun shouldDismissPullDown(
+    held: Float,
+    travel: Float,
+    dismissDistancePx: Float,
+    flingVelocity: Float,
+    effectiveVelocity: Float,
+    downwardAverage: Float,
+    suppressFlickDismiss: Boolean,
+): Boolean {
+    val distanceThreshold = if (dismissDistancePx > 0f) {
+        minOf(dismissDistancePx, travel * PULL_DISMISS_TRAVEL_FRACTION)
+    } else {
+        travel * PULL_DISMISS_TRAVEL_FRACTION
+    }
+    if (effectiveVelocity <= -(flingVelocity * PULL_UP_CANCEL_FLICK_FACTOR)) {
+        return false
+    }
+    val downwardSpeed = if (effectiveVelocity >= 0f) {
+        maxOf(effectiveVelocity, downwardAverage)
+    } else {
+        0f
+    }
+    if (!suppressFlickDismiss && downwardSpeed >= flingVelocity * PULL_DOWN_FLICK_FACTOR) {
+        return true
+    }
+    return held >= distanceThreshold
+}
+
 /**
  * Where the player panel stands, between fully open and docked on the mini
  * player's pill.
@@ -83,6 +129,7 @@ class PlayerSheetMotion(
     private val dock: PlayerDock,
     private val shown: () -> Boolean,
     private val setShown: (Boolean) -> Unit,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : MiniPlayerPull {
     /** NaN while the player simply stands open. */
     var held by mutableFloatStateOf(Float.NaN)
@@ -109,6 +156,9 @@ class PlayerSheetMotion(
 
     /** How fast a release has to be, in pixels a second, to be a flick. */
     var flingVelocity = 0f
+
+    /** Distance cap in pixels for slow pull-down dismissal (combined with 16% travel). */
+    var dismissDistancePx = 0f
 
     /** User-configurable multiplier (0.5x to 2.0x) for expand/minimize speed. */
     var animationSpeed = 1.0f
@@ -183,6 +233,7 @@ class PlayerSheetMotion(
         closing = true
         settle?.cancel()
         dismissPull = false
+        suppressFlickDismiss = false
         val from = position().takeUnless { it.isNaN() } ?: run {
             dismissQuietly()
             return
@@ -216,7 +267,17 @@ class PlayerSheetMotion(
         GlassMotion.sheet.moved()
     }
 
-    override fun release(velocity: Float) {
+    override fun release(velocity: Float) = release(
+        velocity = velocity,
+        openThresholdFraction = 0.5f,
+        flickVelocityThreshold = flingVelocity,
+    )
+
+    private fun release(
+        velocity: Float,
+        openThresholdFraction: Float,
+        flickVelocityThreshold: Float,
+    ) {
         if (!holding) return
         val travel = travel()
         // The finger's speed as it lifted, or across the whole pull if that
@@ -224,10 +285,10 @@ class PlayerSheetMotion(
         val seconds = (System.nanoTime() - pullStartNanos) / 1e9f
         val average = if (seconds > 0f) (held - pullStartAt) / seconds else 0f
         val speed = if (abs(average) > abs(velocity)) average else velocity
-        val flick = abs(speed) >= flingVelocity
+        val flick = abs(speed) >= flickVelocityThreshold
         // A flick decides on its own, either way; otherwise it is where the
         // finger left it.
-        val open = if (flick) speed < 0f else held < travel / 2f
+        val open = if (flick) speed < 0f else held < travel * openThresholdFraction
         if (!open) {
             closing = true
         } else if (closing) {
@@ -254,6 +315,9 @@ class PlayerSheetMotion(
     }
 
     private var dismissPull = false
+    private var suppressFlickDismiss = false
+    private var lastPullNanos = 0L
+    private var pullVelocity = 0f
 
     /** Whether a finger is pulling the open player down. */
     val pulling: Boolean get() = dismissPull
@@ -263,33 +327,101 @@ class PlayerSheetMotion(
      * up). Returns how much of it the player took, for a nested scroll that
      * has to hand the rest on. Only a downward pull starts one.
      */
-    fun pullBy(delta: Float): Float {
+    fun pullBy(delta: Float, fromInnerScrollOvershoot: Boolean = false): Float {
         if (!shown() || closing) return 0f
+        val now = nanoTime()
         if (!dismissPull) {
             if (delta <= 0f) return 0f
             settle?.cancel()
             dismissPull = true
+            suppressFlickDismiss = fromInnerScrollOvershoot
             if (!holding) held = 0f
             pullStartAt = held
-            pullStartNanos = System.nanoTime()
+            pullStartNanos = now
+            lastPullNanos = now
+            pullVelocity = 0f
         }
         val before = held
         held = (held + delta).coerceIn(0f, travel())
+        val moved = held - before
+        if (delta < 0f && held <= 0f) {
+            dismissPull = false
+            suppressFlickDismiss = false
+            held = Float.NaN
+            pullVelocity = 0f
+            lastPullNanos = 0L
+            GlassMotion.sheet.settled()
+            return moved
+        }
+        // Track velocity from screen-space deltas because the panel's own
+        // translationY shifts local pointer coordinates along with the finger,
+        // causing Compose's VelocityTracker inside it to under-report speed.
+        val dt = (now - lastPullNanos) / 1e9f
+        if (dt in 1e-4f..0.15f && moved != 0f) {
+            val instant = moved / dt
+            pullVelocity = if (pullVelocity == 0f) instant else pullVelocity * 0.4f + instant * 0.6f
+        } else if (dt > 0.15f) {
+            pullVelocity = 0f
+        }
+        if (moved != 0f) {
+            lastPullNanos = now
+        }
         GlassMotion.sheet.moved()
-        return held - before
+        return moved
     }
 
     /** The finger lifted off a pull down: it goes home or it goes, as any other pull does. */
     fun releasePull(velocity: Float) {
         if (!dismissPull) return
+        val now = nanoTime()
+        val suppressFlick = suppressFlickDismiss
         dismissPull = false
-        release(velocity)
+        suppressFlickDismiss = false
+        val recentVelocity = if (now - lastPullNanos <= 150_000_000L) pullVelocity else 0f
+        val effectiveVelocity = if (abs(recentVelocity) > abs(velocity)) recentVelocity else velocity
+        val travel = travel()
+        val seconds = (now - pullStartNanos) / 1e9f
+        val downwardAverage = if (seconds > 0f) ((held - pullStartAt) / seconds).coerceAtLeast(0f) else 0f
+        val dismiss = shouldDismissPullDown(
+            held = held,
+            travel = travel,
+            dismissDistancePx = dismissDistancePx,
+            flingVelocity = flingVelocity,
+            effectiveVelocity = effectiveVelocity,
+            downwardAverage = downwardAverage,
+            suppressFlickDismiss = suppressFlick,
+        )
+        val open = !dismiss
+        if (!open) {
+            closing = true
+        } else if (closing) {
+            reopening()
+        }
+        val from = held
+        val speed = if (abs(downwardAverage) > abs(effectiveVelocity) && effectiveVelocity >= 0f) {
+            downwardAverage
+        } else {
+            effectiveVelocity
+        }
+        GlassMotion.sheet.moved()
+        settle = scope.launch {
+            slide(from = from, to = if (open) 0f else travel, velocity = speed)
+            if (open) {
+                held = Float.NaN
+                GlassMotion.sheet.settled()
+            } else {
+                dismissQuietly()
+            }
+        }
     }
 
     /** From the host, once the panel has left composition. */
     fun onSheetGone() {
         closing = false
         dismissPull = false
+        suppressFlickDismiss = false
+        pullVelocity = 0f
+        lastPullNanos = 0L
         settle?.cancel()
         held = Float.NaN
         laidOut = false

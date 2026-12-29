@@ -83,6 +83,20 @@ object ListeningRecorder {
         if (counts) playCounted = true
 
         ListeningStats.record(enriched(song), step, counts)
+        if (counts) {
+            ActivityStatsStore.recordSongPlay(
+                videoId = song.videoId,
+                collectionBrowseIds = listOfNotNull(
+                    song.playbackSourceId,
+                    ActivityStatsStore.activeCollectionBrowseId,
+                    song.albumId,
+                ),
+                artistNames = listOfNotNull(
+                    ListeningStats.primaryArtist(song.artist),
+                    song.artist.takeIf { it.isNotBlank() },
+                ),
+            )
+        }
 
         if (++samplesSinceFlush >= FLUSH_EVERY) {
             samplesSinceFlush = 0

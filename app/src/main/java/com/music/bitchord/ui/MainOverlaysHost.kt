@@ -19,6 +19,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,9 +30,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.music.bitchord.ui.components.elasticMenuTouch
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -76,6 +82,7 @@ import com.music.bitchord.auth.SpotifyLoginScreen
 import com.music.bitchord.auth.WebSessionMode
 import com.music.bitchord.auth.YtMusicLoginScreen
 import com.music.bitchord.data.AppUpdateChecker
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.scrobbling.LastFM
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.SongSort
@@ -98,9 +105,11 @@ import com.music.bitchord.ui.components.TranslationLanguageDialog
 import com.music.bitchord.ui.components.UpdateAvailableDialog
 import com.music.bitchord.ui.components.WebDavConflictAlert
 import com.music.bitchord.ui.components.optimizedHazeEffect
+import com.music.bitchord.ui.player.AndroidSongShareSheet
 import com.music.bitchord.ui.screens.DiscordDialog
 import com.music.bitchord.ui.screens.DiscordDialogHost
 import com.music.bitchord.ui.screens.PartyServerEditor
+import com.music.bitchord.ui.screens.SignatureApiEditor
 import com.music.bitchord.ui.screens.SourceEditorAlert
 import com.music.bitchord.ui.screens.SpotifyCanvasAuthScreen
 import dev.chrisbanes.haze.HazeState
@@ -164,10 +173,14 @@ internal fun MainDialogsHost(
     onDismissDiscordDialog: () -> Unit,
     editingPartyServer: Boolean,
     onDismissPartyServer: () -> Unit,
+    editingSignatureApi: Boolean,
+    onDismissSignatureApi: () -> Unit,
     editingSource: SourceConfig?,
     onDismissEditingSource: () -> Unit,
     confirmJioSaavn: Boolean,
     onDismissConfirmJioSaavn: () -> Unit,
+    shareSongTarget: Song?,
+    onDismissShareSong: () -> Unit,
 ) {
     GlassAlertHost(hazeState = hazeState)
 
@@ -403,11 +416,21 @@ internal fun MainDialogsHost(
     if (showAccountSelector) {
         BackHandler(onBack = onDismissAccountSelector)
     }
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val popEaseOut = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
 
     AnimatedVisibility(
         visible = showAccountSelector,
-        enter = fadeIn(animationSpec = tween(200)),
-        exit = fadeOut(animationSpec = tween(150)),
+        enter = if (reduceAnimation) {
+            EnterTransition.None
+        } else {
+            fadeIn(animationSpec = tween(durationMillis = 220, easing = popEaseOut))
+        },
+        exit = if (reduceAnimation) {
+            ExitTransition.None
+        } else {
+            fadeOut(animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing))
+        },
     ) {
         Box(
             Modifier
@@ -423,18 +446,34 @@ internal fun MainDialogsHost(
 
     AnimatedVisibility(
         visible = showAccountSelector,
-        enter = fadeIn(animationSpec = tween(180)) +
-            scaleIn(
-                initialScale = 0.75f,
-                transformOrigin = TransformOrigin(0.88f, 0.05f),
-                animationSpec = tween(250, easing = FastOutSlowInEasing),
-            ),
-        exit = fadeOut(animationSpec = tween(150)) +
-            scaleOut(
-                targetScale = 0.80f,
-                transformOrigin = TransformOrigin(0.88f, 0.05f),
-                animationSpec = tween(180, easing = FastOutLinearInEasing),
-            ),
+        enter = if (reduceAnimation) {
+            EnterTransition.None
+        } else {
+            fadeIn(animationSpec = tween(durationMillis = 180, easing = popEaseOut)) +
+                scaleIn(
+                    initialScale = 0.90f,
+                    transformOrigin = TransformOrigin(0.85f, 0.08f),
+                    animationSpec = tween(durationMillis = 280, easing = popEaseOut),
+                ) +
+                slideInVertically(
+                    initialOffsetY = { -it / 16 },
+                    animationSpec = tween(durationMillis = 280, easing = popEaseOut),
+                )
+        },
+        exit = if (reduceAnimation) {
+            ExitTransition.None
+        } else {
+            fadeOut(animationSpec = tween(durationMillis = 150, easing = FastOutLinearInEasing)) +
+                scaleOut(
+                    targetScale = 0.94f,
+                    transformOrigin = TransformOrigin(0.85f, 0.08f),
+                    animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing),
+                ) +
+                slideOutVertically(
+                    targetOffsetY = { -it / 24 },
+                    animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing),
+                )
+        },
     ) {
         AccountProfileSelector(
             accounts = googleAccounts,
@@ -730,6 +769,13 @@ internal fun MainDialogsHost(
         )
     }
 
+    if (editingSignatureApi) {
+        SignatureApiEditor(
+            hazeState = hazeState,
+            onDismiss = onDismissSignatureApi,
+        )
+    }
+
     editingSource?.let { config ->
         SourceEditorAlert(
             hazeState = hazeState,
@@ -759,6 +805,15 @@ internal fun MainDialogsHost(
             onDismiss = onDismissConfirmJioSaavn,
         )
     }
+
+    shareSongTarget?.let { target ->
+        BackHandler { onDismissShareSong() }
+        AndroidSongShareSheet(
+            hazeState = hazeState,
+            song = target,
+            onDismiss = onDismissShareSong,
+        )
+    }
 }
 
 @OptIn(ExperimentalHazeMaterialsApi::class)
@@ -771,6 +826,7 @@ internal fun FrostedSortMenu(
     onDismiss: () -> Unit,
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val shape = MaterialTheme.shapes.extraLarge
     Box(
         Modifier
@@ -786,6 +842,7 @@ internal fun FrostedSortMenu(
             modifier = Modifier
                 .padding(top = 56.dp, end = 20.dp)
                 .width(IntrinsicSize.Max)
+                .elasticMenuTouch(enabled = !reduceAnimation)
                 .clip(shape)
                 .then(
                     if (reduceDynamicBlur) {
@@ -862,6 +919,8 @@ internal fun FrostedSortMenu(
 @Composable
 internal fun SongSort.localizedLabel(): String = when (this) {
     SongSort.DEFAULT -> stringResource(R.string.sort_default)
+    SongSort.RECENTLY_PLAYED -> "Recently Played"
+    SongSort.MOST_PLAYED -> "Most Played"
     SongSort.TITLE_ASC -> stringResource(R.string.sort_title_ascending)
     SongSort.TITLE_DESC -> stringResource(R.string.sort_title_descending)
     SongSort.DATE_ADDED_ASC -> stringResource(R.string.sort_date_added_oldest)

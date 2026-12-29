@@ -79,6 +79,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.sharedui.resources.Res
 import com.music.bitchord.sharedui.resources.ic_logo
+import com.music.bitchord.ui.components.menuFrost
+import com.music.bitchord.ui.components.optimizedHazeEffect
+import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
@@ -118,13 +121,14 @@ internal fun SlidingPlayerDeck(
     visible: Boolean,
     reveal: Animatable<Float, AnimationVector1D>,
     modifier: Modifier = Modifier,
+    keepMountedInMiniMode: Boolean = false,
     fadeIn: () -> Boolean = { false },
     content: @Composable () -> Unit,
 ) {
-    var mounted by remember { mutableStateOf(visible) }
+    var mounted by remember { mutableStateOf(visible || keepMountedInMiniMode) }
     val alpha = remember { Animatable(1f) }
 
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible, keepMountedInMiniMode) {
         if (visible) {
             if (fadeIn() && reveal.value < 1f) {
                 alpha.snapTo(0f)
@@ -146,6 +150,10 @@ internal fun SlidingPlayerDeck(
                 )
             }
         } else {
+            if (keepMountedInMiniMode) {
+                alpha.snapTo(1f)
+                mounted = true
+            }
             reveal.animateTo(
                 0f,
                 tween(
@@ -153,7 +161,9 @@ internal fun SlidingPlayerDeck(
                     easing = DreamyEaseOutEasing,
                 ),
             )
-            mounted = false
+            if (!keepMountedInMiniMode) {
+                mounted = false
+            }
         }
     }
 
@@ -163,9 +173,13 @@ internal fun SlidingPlayerDeck(
                 .graphicsLayer { this.alpha = alpha.value }
                 .layout { measurable, constraints ->
                     val placeable = measurable.measure(constraints.copy(minHeight = 0))
-                    val animatedHeight = (placeable.height * reveal.value)
-                        .roundToInt()
-                        .coerceIn(constraints.minHeight, constraints.maxHeight)
+                    val animatedHeight = if (keepMountedInMiniMode) {
+                        placeable.height
+                    } else {
+                        (placeable.height * reveal.value)
+                            .roundToInt()
+                            .coerceIn(constraints.minHeight, constraints.maxHeight)
+                    }
                     layout(placeable.width, animatedHeight) {
                         placeable.placeRelative(0, 0)
                     }
@@ -194,6 +208,7 @@ internal fun NowPlayingTopBar(
     animatedCanvas: Boolean,
     isTopBright: Boolean,
     palette: MeshPalette,
+    playerHaze: HazeState? = null,
     reduceAnimation: Boolean = false,
     onToggleAnimatedCanvas: () -> Unit,
     modifier: Modifier = Modifier,
@@ -250,13 +265,16 @@ internal fun NowPlayingTopBar(
                     val backInteraction = remember { MutableInteractionSource() }
                     val backPressed by backInteraction.collectIsPressedAsState()
                     val topAccents = rememberLiftedArtworkAccents(palette)
+                    val resolvedHaze = playerHaze ?: LocalPlayerHazeState.current
                     Box(
                         modifier = Modifier
-                            .requiredSize(38.dp)
+                            .requiredSize(40.dp)
                             .playerTopBarGlassButton(
                                 isTopBright = isTopBright,
                                 accentColor = topAccents.primary,
+                                hazeState = resolvedHaze,
                                 pressed = backPressed,
+                                isTopBar = true,
                             )
                             .clickable(
                                 interactionSource = backInteraction,
@@ -268,7 +286,7 @@ internal fun NowPlayingTopBar(
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = null,
-                            tint = topBarGlyphTint,
+                            tint = Color.White,
                             modifier = Modifier.size(24.dp),
                         )
                     }
@@ -289,6 +307,7 @@ internal fun NowPlayingTopBar(
                         isTopBright = isTopBright,
                         topBarGlyphTint = topBarGlyphTint,
                         palette = palette,
+                        hazeState = resolvedHaze,
                         reduceAnimation = reduceAnimation,
                         contentAlignment = Alignment.Center,
                         onToggle = onToggleAnimatedCanvas,
@@ -315,56 +334,34 @@ internal fun NowPlayingTopBar(
 internal fun Modifier.playerTopBarGlassButton(
     isTopBright: Boolean,
     accentColor: Color? = null,
+    hazeState: HazeState? = null,
     pressed: Boolean = false,
+    active: Boolean = false,
+    isTopBar: Boolean = true,
 ): Modifier {
+    val resolvedHaze = hazeState ?: LocalPlayerHazeState.current
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.92f else 1f,
         animationSpec = spring(dampingRatio = 0.7f, stiffness = 850f),
         label = "topBarGlassButtonScale",
     )
-    val liquidGlassMod = PlayerPlatform.host.playerControlGlassModifier(
-        shape = CircleShape,
-        accentColor = accentColor,
-        showBorder = true,
-    )
-    val surfaceMod = liquidGlassMod ?: run {
-        val baseFill = if (isTopBright) {
-            Color.Black.copy(alpha = 0.08f)
-        } else {
-            Color.White.copy(alpha = 0.12f)
-        }
-        val sheen = remember(isTopBright) {
-            Brush.verticalGradient(
-                listOf(
-                    Color.White.copy(alpha = if (isTopBright) 0.24f else 0.18f),
-                    Color.White.copy(alpha = 0.04f),
-                    Color.Transparent,
-                ),
-            )
-        }
-        val rimColor = if (isTopBright) {
-            Color.Black.copy(alpha = 0.12f)
-        } else {
-            Color.White.copy(alpha = 0.18f)
-        }
-        Modifier
-            .clip(CircleShape)
-            .background(baseFill, CircleShape)
-            .background(sheen, CircleShape)
-            .border(0.5.dp, rimColor, CircleShape)
-    }
     return this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
         }
-        .then(surfaceMod)
+        .videoDockGlassPill(
+            hazeState = resolvedHaze,
+            accentColor = accentColor,
+            active = active,
+            isTopBar = isTopBar,
+        )
 }
 
 /**
  * Animated ChordPlay canvas toggle badge shared across portrait and landscape player chrome.
- * Syncs its active color with the player's lifted artwork accent (matching the Play orb) and
- * transitions cleanly back to muted grey with an animated slash when turned off.
+ * Clean monochrome treatment: crisp white when ON (or high-contrast dark ink over very bright
+ * glass) and dull grey with an animated diagonal slash when OFF.
  */
 @Composable
 internal fun ChordPlayCanvasToggleButton(
@@ -374,31 +371,19 @@ internal fun ChordPlayCanvasToggleButton(
     palette: MeshPalette,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    hazeState: HazeState? = null,
     iconSize: Dp = 20.dp,
     contentAlignment: Alignment = Alignment.Center,
     showGlassSurface: Boolean = true,
-    inactiveTint: Color = topBarGlyphTint.copy(alpha = 0.42f),
+    inactiveTint: Color = if (showGlassSurface) Color.White.copy(alpha = 0.78f) else if (isTopBright) Color(0xFF4F545E) else Color(0xFF9EA3AE),
     reduceAnimation: Boolean = PlayerSettings.reduceAnimation.collectAsStateWithLifecycle().value,
 ) {
-    val accents = rememberLiftedArtworkAccents(palette)
-    val rawPrimary = palette.colors.getOrElse(0) { accents.primary }
-    val brightSurfaceAccent = remember(rawPrimary, accents.primary) {
-        liftArtworkAccentColor(
-            color = rawPrimary,
-            minLightness = 0.34f,
-            maxLightness = 0.52f,
-        )
-    }
-    val activeTintTarget = if (isTopBright) brightSurfaceAccent else accents.primary
+    val topAccents = rememberLiftedArtworkAccents(palette)
+    val activeTintTarget = if (showGlassSurface) Color.White else if (isTopBright) Color(0xFF14161A) else Color.White
     val iconTint by animateColorAsState(
         targetValue = if (animatedCanvas) activeTintTarget else inactiveTint,
-        animationSpec = if (reduceAnimation) snap() else tween(280, easing = DreamyEaseOutEasing),
+        animationSpec = if (reduceAnimation) snap() else tween(260, easing = DreamyEaseOutEasing),
         label = "canvasToggleTint",
-    )
-    val activeAura by animateFloatAsState(
-        targetValue = if (animatedCanvas) 1f else 0f,
-        animationSpec = if (reduceAnimation) snap() else tween(320, easing = DreamyEaseOutEasing),
-        label = "canvasToggleAura",
     )
     val slashProgress by animateFloatAsState(
         targetValue = if (animatedCanvas) 0f else 1f,
@@ -474,11 +459,14 @@ internal fun ChordPlayCanvasToggleButton(
     val togglePressed by toggleInteraction.collectIsPressedAsState()
     val buttonSurfaceModifier = if (showGlassSurface) {
         Modifier
-            .requiredSize(38.dp)
+            .requiredSize(40.dp)
             .playerTopBarGlassButton(
                 isTopBright = isTopBright,
-                accentColor = if (animatedCanvas) activeTintTarget else null,
+                accentColor = topAccents.primary,
+                hazeState = hazeState ?: LocalPlayerHazeState.current,
                 pressed = togglePressed,
+                active = animatedCanvas,
+                isTopBar = true,
             )
     } else {
         Modifier.size(36.dp)
@@ -498,26 +486,11 @@ internal fun ChordPlayCanvasToggleButton(
                 .size(stageSize)
                 .drawBehind {
                     val center = Offset(size.width / 2f, size.height / 2f)
-                    if (activeAura > 0.01f) {
-                        val auraRadius = size.minDimension * 0.72f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    activeTintTarget.copy(alpha = 0.30f * activeAura),
-                                    Color.Transparent,
-                                ),
-                                center = center,
-                                radius = auraRadius,
-                            ),
-                            center = center,
-                            radius = auraRadius,
-                        )
-                    }
                     val wave = rippleWave.value
                     if (wave > 0.001f && wave < 0.999f) {
                         val ringRadius = size.minDimension * (0.36f + 0.50f * wave)
                         drawCircle(
-                            color = activeTintTarget.copy(alpha = (1f - wave) * 0.55f),
+                            color = activeTintTarget.copy(alpha = (1f - wave) * 0.45f),
                             radius = ringRadius,
                             center = center,
                             style = Stroke(width = (1.6f * (1f - wave * 0.45f)).dp.toPx()),

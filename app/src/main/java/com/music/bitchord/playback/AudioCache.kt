@@ -1,3 +1,13 @@
+/*
+ * Copyright (C) 2026 Shivanshu (code4nigel) <https://github.com/code4nigel/ChordPlay>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 package com.music.bitchord.playback
 
 import android.content.Context
@@ -19,6 +29,7 @@ import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.IOException
+import com.music.bitchord.data.NetworkMonitor
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -26,6 +37,7 @@ import com.music.bitchord.data.sources.DeviceCodecs
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
+import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.download.Downloads
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +50,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -413,10 +426,24 @@ object AudioCache {
             // still held.
             ?.let { videoId ->
                 val rendition = QualityUpgrade.cacheTag(spec.uri)
-                when {
+                val primary = when {
                     rendition != null -> "$videoId#$rendition"
                     SourceResolver.canSubstituteForYouTube() -> "$videoId#alt${atmosKeySuffix()}"
                     else -> videoId
+                }
+                if (AppSettings.offlineMode.value &&
+                    rendition == null &&
+                    ::cache.isInitialized &&
+                    renditionFor(primary)?.isComplete != true
+                ) {
+                    val altKey = "$videoId#alt${atmosKeySuffix()}"
+                    when {
+                        renditionFor(videoId)?.isComplete == true -> videoId
+                        renditionFor(altKey)?.isComplete == true -> altKey
+                        else -> primary
+                    }
+                } else {
+                    primary
                 }
             }
             // A source-backed track keys on the source and its track id alone.
@@ -542,6 +569,66 @@ object AudioCache {
                     }
                 }
             }
+        }
+    }
+
+    /** Whether [key] currently holds bytes written from YouTube. */
+    fun heldByYouTube(key: String?): Boolean {
+        if (key == null || !::cache.isInitialized) return false
+        return runCatching {
+            cache.getCachedSpans(key).isNotEmpty() &&
+                cache.getContentMetadata(key).get(META_ORIGIN, null as String?) == Origin.YOUTUBE.name
+        }.getOrDefault(false)
+    }
+
+    /** Clears [key]'s YouTube bytes so an addon's file can fill it from the top. */
+    private fun dropYouTubeEntry(key: String, videoId: String) {
+        runCatching { cache.removeResource(key) }
+            .onSuccess { TrackLog.d(TAG, "dropped cached YouTube copy $key for the addon's", about = videoId) }
+            .onFailure { TrackLog.d(TAG, "cache entry $key still in use: ${it.message}", about = videoId) }
+    }
+
+    private fun settleDirectEntry(uri: Uri) {
+        if (uri.scheme != "bitchord" || uri.authority != "watch") return
+        val videoId = uri.getQueryParameter("v") ?: return
+        if (QualityUpgrade.cacheTag(uri) != null ||
+            AutomixAnalysisSource.requestsYouTubeOpus(
+                uri.getQueryParameter(AutomixAnalysisSource.OPUS_QUERY_PARAMETER),
+            )
+        ) {
+            return
+        }
+        if (!DirectSourceGate.isActive() || StreamChoice.of(videoId) != null) return
+        val key = keyFactory.buildCacheKey(DataSpec(uri))
+        if (!heldByYouTube(key) || AppSettings.offlineMode.value || !NetworkMonitor.online.value) return
+        try {
+            runBlocking<Unit>(TrackLog.about(videoId)) {
+                DirectSourceGate.awaitOpen(videoId)
+                val addon = runCatching { DirectSourceGate.lookup(videoId, SourceResolver.targetIn(uri)) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrNull()
+                if (StreamChoice.of(videoId) != null) return@runBlocking
+                if (addon != null) {
+                    dropYouTubeEntry(key, videoId)
+                    if (!heldByYouTube(key)) {
+                        StreamChoice.remember(videoId, addon, substituted = true)
+                        return@runBlocking
+                    }
+                }
+                runCatching { StreamResolver.resolve(videoId) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrNull()
+                    ?.let { url ->
+                        StreamChoice.remember(
+                            videoId,
+                            SourceStream(url, headers = StreamResolver.mediaHeadersFor(url)),
+                            substituted = false,
+                        )
+                        DirectSourceGate.startedOnYouTube(videoId, SourceResolver.targetIn(uri))
+                    }
+            }
+        } catch (e: InterruptedException) {
+            throw java.io.InterruptedIOException("direct lookup for $videoId interrupted")
         }
     }
 
@@ -871,6 +958,7 @@ object AudioCache {
                 activeDs = if (shouldBypassCache(dataSpec.uri)) {
                     upstreamDs
                 } else {
+                    settleDirectEntry(dataSpec.uri)
                     ensureCacheDs()
                 }
                 return activeDs.open(dataSpec)
@@ -1104,6 +1192,52 @@ object AudioCache {
         pendingQueue = emptyList()
         job?.cancel()
         job = null
+    }
+
+    private var directJob: Job? = null
+
+    /**
+     * Direct Source Stream's read-ahead: one track, the next, started once the
+     * playing one is inside [DirectSourceGate.WINDOW_MS] of its transition.
+     */
+    fun prefetchDirect(upcoming: Upcoming) {
+        directJob?.cancel()
+        val id = upcoming.mediaId
+        if (SourceRegistry.parseTrackKey(id) != null || id in Downloads.saved.value || OriginalVersion.isPinned(id)) {
+            directJob = null
+            return
+        }
+        directJob = scope.launch(TrackLog.about(id)) {
+            if (StreamChoice.of(id) == null) {
+                val addon = runCatching { DirectSourceGate.lookup(id, upcoming.target) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrNull()
+                val stream = addon ?: runCatching {
+                    val url = StreamResolver.resolve(id)
+                    SourceStream(url, headers = StreamResolver.mediaHeadersFor(url))
+                }
+                    .onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) throw it
+                        TrackLog.d(TAG, "direct read-ahead could not resolve $id: ${it.message}", about = id)
+                    }
+                    .getOrNull()
+                    ?: return@launch
+                if (StreamChoice.of(id) == null) {
+                    val key = cacheKeyOf(Uri.parse("bitchord://watch?v=$id"))
+                    if (addon != null && heldByYouTube(key)) dropYouTubeEntry(key, id)
+                    if (addon != null && heldByYouTube(key)) return@launch
+                    StreamChoice.remember(id, stream, substituted = addon != null)
+                    if (addon == null) DirectSourceGate.startedOnYouTube(id, upcoming.target)
+                }
+            }
+            fetch(id, 0, PRELOAD_BYTES)
+        }
+    }
+
+    /** Drops [prefetchDirect]'s work for a track the queue has moved away from. */
+    fun cancelDirect() {
+        directJob?.cancel()
+        directJob = null
     }
 
     /**
@@ -1719,6 +1853,57 @@ object AudioCache {
 
     /** The cache key [uri] itself resolves to right now — the rendition the player is using. */
     fun cacheKeyOf(uri: Uri): String = keyFactory.buildCacheKey(DataSpec(uri))
+
+    /**
+     * Synchronous, non-blocking check for whether [mediaId] (or [uri]) already
+     * has at least one complete audio rendition on disk in [SimpleCache].
+     *
+     * Returns false immediately if the cache has not finished initializing rather
+     * than blocking playback dispatch.
+     */
+    fun hasCompleteEntry(mediaId: String, uri: Uri? = null): Boolean {
+        if (!::cache.isInitialized) return false
+        val effectiveUri = when {
+            uri != null && shouldBypassCache(uri) -> return false
+            uri != null -> uri
+            mediaId.isBlank() ||
+                mediaId.startsWith("content://") ||
+                mediaId.startsWith("file://") ||
+                mediaId.startsWith("/") -> return false
+            else -> SourceRegistry.parseTrackKey(mediaId)?.let { (source, track) ->
+                Uri.parse(SourceRegistry.trackUri(source, track))
+            } ?: Uri.parse("bitchord://watch?v=${Uri.encode(mediaId)}")
+        }
+        return renditionsOf(effectiveUri).any { it.isComplete }
+    }
+
+    /**
+     * Non-blocking snapshot of media IDs that currently have at least one
+     * complete rendition in [SimpleCache]. Returns an empty set if the cache
+     * has not finished initializing.
+     */
+    fun completeCachedMediaIdsSnapshot(): Set<String> {
+        if (!::cache.isInitialized) return emptySet()
+        val ids = LinkedHashSet<String>()
+        for (key in cache.keys) {
+            val rendition = renditionFor(key) ?: continue
+            if (!rendition.isComplete) continue
+            val meta = runCatching { cache.getContentMetadata(key) }.getOrNull()
+            val mediaId = meta?.get(META_MEDIA_ID, null as String?)?.takeIf { it.isNotBlank() }
+                ?: key.substringBefore('#').let { base ->
+                    if ('|' in base) {
+                        val (source, track) = base.split('|', limit = 2)
+                        SourceRegistry.trackKey(source, track)
+                    } else {
+                        base
+                    }
+                }
+            if (mediaId.isNotBlank()) {
+                ids += mediaId
+            }
+        }
+        return ids
+    }
 
     private fun renditionFor(key: String): Rendition? {
         val contentLength =

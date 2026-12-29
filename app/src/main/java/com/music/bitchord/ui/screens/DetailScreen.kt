@@ -16,6 +16,9 @@ import com.music.bitchord.R
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -70,6 +73,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -99,6 +103,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.geometry.Offset
@@ -110,10 +115,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,12 +136,17 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
+import coil3.request.transformations
 import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.delay
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
+import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.canvas.AppleArtistArt
 import com.music.bitchord.data.canvas.AppleArtistArtRepository
+import com.music.bitchord.data.canvas.ArtistSignature
+import com.music.bitchord.data.canvas.ArtistSignatureRepository
+import com.music.bitchord.data.canvas.SignatureInkTransformation
 import com.music.bitchord.data.canvas.keyColors
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
@@ -147,6 +160,8 @@ import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.settings.SongSort
+import com.music.bitchord.data.stats.ActivityStatsSnapshot
+import com.music.bitchord.data.stats.ActivityStatsStore
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SubscriptionState
 import com.music.bitchord.data.model.UiState
@@ -251,6 +266,15 @@ private val ARTIST_ACTION_GAP = 24.dp
 private const val ARTIST_LOGO_WIDTH = 0.82f
 private const val ARTIST_LOGO_MAX_HEIGHT = 0.30f
 
+/** The signature closing the About section. */
+private val ABOUT_LOGO_HEIGHT = 56.dp
+
+/** A signature is drawn at this share of a title logo's size. */
+private const val SIGNATURE_SCALE = 0.7f
+
+/** Vector signatures decode at this width so small files stay crisp laid out large. */
+private const val SVG_DECODE_WIDTH = 1600
+
 private const val LOGO_RETRIES = 2
 private const val LOGO_RETRY_DELAY_MS = 800L
 
@@ -279,6 +303,7 @@ fun DetailScreen(
     currentSong: Song?,
     isPlaying: Boolean,
     onSongClick: (List<Song>, Int) -> Unit,
+    onTogglePlayPause: (() -> Unit)? = null,
     onSongLongPress: (Song) -> Unit,
     onSongSwipe: (Song) -> Unit,
     onSongSwipeRight: ((Song) -> Unit)? = null,
@@ -336,14 +361,27 @@ fun DetailScreen(
      * photo, not in this header.
      */
     songSort: SongSort = SongSort.DEFAULT,
+    selectionMode: Boolean = false,
+    selectedSongKeys: Set<String> = emptySet(),
+    onToggleSongSelection: ((String, Song) -> Unit)? = null,
+    onVisibleSelectionItemsChanged: ((List<Pair<String, Song>>) -> Unit)? = null,
     liveStations: List<ShelfItem> = emptyList(),
     onLiveStationClick: ((List<ShelfItem>, Int) -> Unit)? = null,
 ) {
     val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
     val episodePlayed by EpisodeProgress.played.collectAsStateWithLifecycle()
     val episodePositions by EpisodeProgress.positions.collectAsStateWithLifecycle()
+    val activityStats by ActivityStatsStore.snapshot.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { EpisodeProgress.load() }
-    val songs = remember(rawSongs, songSort) { rawSongs.sortedForDetail(songSort) }
+    val keyedRawSongs = remember(rawSongs) { assignDetailSongKeys(rawSongs) }
+    val keyedSongs = remember(keyedRawSongs, songSort, activityStats) {
+        keyedRawSongs.sortedForDetailKeyed(songSort, activityStats)
+    }
+    val songs = remember(keyedSongs) { keyedSongs.map { it.song } }
+    val isPageCurrent = remember(currentSong, songs) {
+        currentSong != null && songs.any { it.isSameTrackAs(currentSong) }
+    }
+    val isPagePlaying = isPageCurrent && isPlaying
     // What a numbered row shows regardless of [songSort] — an album's track
     // numbers are the sleeve's own and must not relabel themselves to match
     // wherever a sort put the row.
@@ -368,6 +406,27 @@ fun DetailScreen(
     val nameSettled = !page.title.looksLikeCredit() || page.songs !is UiState.Loading
     LaunchedEffect(page.browseId, page.title, nameSettled) {
         if (isArtist && nameSettled) appleArt = AppleArtistArtRepository.artFor(page.title) ?: appleArt
+    }
+    // Secondary provider: handwritten signature from the user's own artist-signature API.
+    val signatureEnabled by AppSettings.signatureApiEnabled.collectAsStateWithLifecycle()
+    val signatureBaseUrl by AppSettings.signatureApiUrl.collectAsStateWithLifecycle()
+    val signatureUpdates by ArtistSignatureRepository.updates.collectAsStateWithLifecycle()
+    var signature by remember(page.browseId) { mutableStateOf<ArtistSignature?>(null) }
+    LaunchedEffect(page.browseId, page.title, nameSettled, signatureEnabled, signatureBaseUrl, signatureUpdates) {
+        if (!isArtist || !nameSettled) return@LaunchedEffect
+        val base = ArtistSignatureRepository.effectiveBaseUrl(signatureEnabled, signatureBaseUrl)
+        if (base == null) {
+            signature = null
+            return@LaunchedEffect
+        }
+        val backoff = listOf(0L, 5_000L, 15_000L, 30_000L)
+        for (wait in backoff) {
+            if (wait > 0) delay(wait)
+            signature = ArtistSignatureRepository.cached(page.title, base)
+                ?: ArtistSignatureRepository.signatureFor(page.title, base)
+                ?: signature
+            if (signature != null) return@LaunchedEffect
+        }
     }
     LaunchedEffect(page.browseId, page.title, nameSettled) {
         if (isArtist && nameSettled && page.title.isNotBlank()) {
@@ -419,11 +478,16 @@ fun DetailScreen(
     // Each surviving row still knows where it sat in the full running order, so
     // an album's track numbers stay the album's rather than becoming positions
     // in the filtered list.
-    val matches = remember(songs, query) { songs.matching(query) }
+    val matches = remember(keyedSongs, query) { keyedSongs.matchingKeyed(query) }
+    LaunchedEffect(matches, selectionMode) {
+        if (selectionMode) {
+            onVisibleSelectionItemsChanged?.invoke(matches.map { it.value.key to it.value.song })
+        }
+    }
     // What a tap plays: the filtered set of tracks currently standing in the
     // list. When no filter is active, matches contains the full running order
     // and plays the complete release/playlist from the tapped position.
-    val queue = remember(matches) { matches.map { it.value } }
+    val queue = remember(matches) { matches.map { it.value.song } }
     val suggested = remember(page.suggestedSongs, query) {
         page.suggestedSongs.matching(query).map { it.value }
     }
@@ -439,13 +503,14 @@ fun DetailScreen(
     // photograph, and neither is something a label publishes a canvas for.
     val canvasEnabled by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
     val canvasProviderOrder by AppSettings.canvasProviderOrder.collectAsStateWithLifecycle()
+    val disabledCanvasProviders by AppSettings.disabledCanvasProviders.collectAsStateWithLifecycle()
     val spotifySpdcToken by AppSettings.spotifySpdcToken.collectAsStateWithLifecycle()
     // The credit line the header shows is the artist as far as the catalogue
     // services are concerned. A browse card's subtitle sometimes omits it, in
     // which case the tracks themselves know who it is.
     val credit = page.headerLines(songs.size).first.ifBlank { songs.firstOrNull()?.artist.orEmpty() }
     var canvas by remember(page.browseId) { mutableStateOf<CanvasArtwork?>(null) }
-    LaunchedEffect(page.browseId, page.title, credit, canvasEnabled, canvasProviderOrder, spotifySpdcToken) {
+    LaunchedEffect(page.browseId, page.title, credit, canvasEnabled, canvasProviderOrder, disabledCanvasProviders, spotifySpdcToken) {
         // An artist's clip is set below, by the lookup that finds it.
         if (isArtist) return@LaunchedEffect
         if (!canvasEnabled || page.type != BrowseType.ALBUM) {
@@ -463,15 +528,8 @@ fun DetailScreen(
         if (isArtist) canvas = artistVideo?.takeIf { canvasEnabled }?.let { CanvasArtwork(url = it) }
     }
 
-    // Opening the search carries the page up to it, so the field lands just
-    // clear of the frosted bar with the tracks under it rather than at the foot
-    // of a screen still filled with artwork. Done as an effect rather than in
-    // the tap, so the row it scrolls to is already in the list by the time it
-    // runs.
-    val searchStop = with(LocalDensity.current) { topBarContentPadding().roundToPx() }
-    LaunchedEffect(searching) {
-        if (searching) listState.animateScrollToItem(SEARCH_ITEM_INDEX, -searchStop)
-    }
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reducePlayerMotion by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
 
     AnimatedContent(
         targetState = activeShelf,
@@ -514,16 +572,23 @@ fun DetailScreen(
                     contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
                     modifier = Modifier.fillMaxSize(),
                 ) {
+                    val effectiveBottomPad = contentPadding.calculateBottomPadding() + if (selectionMode) 96.dp else 0.dp
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         // Both artist photos and release artwork run edge-to-edge up under
                         // the glass bar — the image is the top of the page, not a card on it.
-                        contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+                        contentPadding = PaddingValues(bottom = effectiveBottomPad),
                     ) {
             item(key = "header") {
                 if (isArtist) {
-                    ArtistHeader(page = page, palette = palette, artHeight = artHeight, appleArt = appleArt)
+                    ArtistHeader(
+                        page = page,
+                        palette = palette,
+                        artHeight = artHeight,
+                        appleArt = appleArt,
+                        signature = signature,
+                    )
                 } else {
                     ReleaseHeader(
                         page = page,
@@ -531,7 +596,14 @@ fun DetailScreen(
                         artHeight = artHeight,
                         trackCount = songs.size,
                         songs = songs,
-                        onPlay = { onSongClick(songs, 0) },
+                        isPlaying = isPagePlaying,
+                        onPlay = {
+                            if (isPageCurrent && onTogglePlayPause != null) {
+                                onTogglePlayPause()
+                            } else {
+                                onSongClick(songs, 0)
+                            }
+                        },
                         onShuffle = { onShuffle(songs) },
                         searching = searching,
                         onSearch = {
@@ -542,6 +614,13 @@ fun DetailScreen(
                                 focusSearch = true
                             }
                         },
+                        query = query,
+                        onQueryChange = { query = it },
+                        onCloseSearch = closeSearch,
+                        autoFocusSearch = focusSearch,
+                        onSearchFocused = { focusSearch = false },
+                        reduceDynamicBlur = reduceDynamicBlur,
+                        reducePlayerMotion = reducePlayerMotion,
                         onAddSongs = onAddSongs,
                         onMore = onMore,
                         onArtistClick = onArtistClick,
@@ -571,27 +650,20 @@ fun DetailScreen(
                 }
             }
 
-            if (searching) {
-                item(key = "search") {
-                    DetailSearchField(
-                        query = query,
-                        onQueryChange = { query = it },
-                        onClose = closeSearch,
-                        autoFocus = focusSearch,
-                        onFocused = { focusSearch = false },
-                        palette = palette,
-                        type = page.type,
-                    )
-                }
-            }
-
             val description = page.description
 
             if (songs.isNotEmpty() && isArtist) {
                 item(key = "actions") {
                     ActionRow(
                         palette = palette,
-                        onPlay = { onSongClick(songs, 0) },
+                        isPlaying = isPagePlaying,
+                        onPlay = {
+                            if (isPageCurrent && onTogglePlayPause != null) {
+                                onTogglePlayPause()
+                            } else {
+                                onSongClick(songs, 0)
+                            }
+                        },
                         onShuffle = { onShuffle(songs) },
                         subscription = page.subscription?.takeIf { onToggleSubscription != null },
                         onToggleSubscription = onToggleSubscription,
@@ -628,8 +700,10 @@ fun DetailScreen(
             // empty still gets the section for them.
             val hasStats = isArtist &&
                 (page.subscriberCountText != null || page.monthlyListenerCount != null)
+            // The header holds Apple's logo here, so the ink goes at the foot of the page instead.
+            val aboutSignature = if (isArtist && appleArt?.logoUrl != null) signature else null
             val showAbout = (!description.isNullOrBlank() &&
-                (page.type == BrowseType.ALBUM || isArtist)) || hasStats
+                (page.type == BrowseType.ALBUM || isArtist)) || hasStats || aboutSignature != null
             fun LazyListScope.aboutItem() {
                 if (!showAbout) return
                 item(key = "about") {
@@ -652,6 +726,16 @@ fun DetailScreen(
                             }
                         } else {
                             null
+                        },
+                        footer = aboutSignature?.let { sig ->
+                            {
+                                AboutSignature(
+                                    signature = sig,
+                                    name = page.title,
+                                    palette = palette,
+                                    horizontalPadding = ARTIST_CONTENT_GUTTER,
+                                )
+                            }
                         },
                     )
                     }
@@ -744,10 +828,12 @@ fun DetailScreen(
                     }
                     itemsIndexed(
                         items = matches,
-                        key = { _, entry -> "${entry.index}_${entry.value.videoId}" },
+                        key = { _, entry -> entry.value.key },
                         contentType = { _, _ -> LazyContent.SONG_ROW },
                     ) { position, entry ->
-                        val song = entry.value
+                        val song = entry.value.song
+                        val rowKey = entry.value.key
+                        val isSelected = selectionMode && rowKey in selectedSongKeys
                         val isCurrent = song.isSameTrackAs(currentSong)
                         val rowSong = remember(song, numbered, page.thumbnailUrl) {
                             if (numbered || song.thumbnailUrl != null) {
@@ -774,13 +860,18 @@ fun DetailScreen(
                         SongRow(
                             song = rowSong,
                             onClick = {
-                                onSongClick(queue, position)
+                                if (selectionMode) {
+                                    onToggleSongSelection?.invoke(rowKey, song)
+                                } else {
+                                    onSongClick(queue, position)
+                                }
                             },
-                            onLongPress = { onSongLongPress(song) },
-                            onSwipeRight = { (onSongSwipeRight ?: onSongSwipe).invoke(song) },
-                            onSwipeLeft = { (onSongSwipeLeft ?: onSongSwipe).invoke(song) },
-                            onSwipeToQueue = { onSongSwipe(song) },
-                            leftSwipeAction = leftSwipeAction,
+                            onLongPress = if (selectionMode) null else ({ onSongLongPress(song) }),
+                            onMore = if (selectionMode) null else ({ onSongLongPress(song) }),
+                            onSwipeRight = if (selectionMode) null else ({ (onSongSwipeRight ?: onSongSwipe).invoke(song) }),
+                            onSwipeLeft = if (selectionMode) null else ({ (onSongSwipeLeft ?: onSongSwipe).invoke(song) }),
+                            onSwipeToQueue = if (selectionMode) null else ({ onSongSwipe(song) }),
+                            leftSwipeAction = if (selectionMode) null else leftSwipeAction,
                             rowBackground = Color.Transparent,
                             // The track's place on the release, not its place in
                             // what the filter — or a sort — left standing.
@@ -791,6 +882,8 @@ fun DetailScreen(
                             isPlaying = isCurrent && isPlaying,
                             activeTint = palette.accent,
                             searchPlayingStyle = true,
+                            selected = isSelected,
+                            selectionMode = selectionMode,
                             episodePlayedPercent = epPlayedPercent,
                             episodeRemainingText = epRemainingText,
                         )
@@ -966,10 +1059,18 @@ private fun ReleaseHeader(
     artHeight: Dp,
     trackCount: Int,
     songs: List<Song>,
+    isPlaying: Boolean = false,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
     searching: Boolean,
     onSearch: () -> Unit,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onCloseSearch: () -> Unit,
+    autoFocusSearch: Boolean,
+    onSearchFocused: () -> Unit,
+    reduceDynamicBlur: Boolean,
+    reducePlayerMotion: Boolean,
     onAddSongs: (() -> Unit)? = null,
     onMore: ((List<Song>) -> Unit)?,
     onArtistClick: (String, String) -> Unit,
@@ -1075,78 +1176,178 @@ private fun ReleaseHeader(
                     circles >= 4 -> 46.dp
                     else -> 50.dp
                 }
+                val playOrbSize = (circleSize + 12.dp).coerceIn(54.dp, 62.dp)
                 val circleSpacing = when {
                     circles >= 5 -> 6.dp
                     circles >= 4 -> 8.dp
                     else -> 10.dp
                 }
+                val searchProgress by animateFloatAsState(
+                    targetValue = if (searching) 1f else 0f,
+                    animationSpec = if (reducePlayerMotion) {
+                        snap()
+                    } else {
+                        spring(dampingRatio = 0.82f, stiffness = 420f)
+                    },
+                    label = "detail_search_morph",
+                )
                 Spacer(Modifier.height(14.dp))
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = HEADER_GUTTER),
-                    horizontalArrangement = Arrangement.spacedBy(
-                        circleSpacing,
-                        Alignment.CenterHorizontally,
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = HEADER_GUTTER)
+                        .heightIn(min = playOrbSize),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    if (library != null) {
-                        CircleIconButton(
-                            icon = if (library.saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            contentDescription = if (library.saved) {
-                                stringResource(R.string.remove_from_library)
-                            } else {
-                                stringResource(R.string.add_to_library)
+                    val morphWidth = circleSize + (maxWidth - circleSize) * searchProgress
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val s = 1f - 0.28f * searchProgress
+                                scaleX = s
+                                scaleY = s
+                                alpha = (1f - searchProgress * 1.4f).coerceIn(0f, 1f)
                             },
-                            palette = palette,
-                            onClick = { onToggleLibrary?.invoke() },
-                            haptic = if (library.saved) Haptic.ToggleOff else Haptic.ToggleOn,
-                            size = circleSize,
-                        )
+                        horizontalArrangement = Arrangement.spacedBy(
+                            circleSpacing,
+                            Alignment.CenterHorizontally,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (library != null) {
+                            CircleIconButton(
+                                icon = if (library.saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                contentDescription = if (library.saved) {
+                                    stringResource(R.string.remove_from_library)
+                                } else {
+                                    stringResource(R.string.add_to_library)
+                                },
+                                palette = palette,
+                                onClick = { if (!searching) onToggleLibrary?.invoke() },
+                                haptic = if (library.saved) Haptic.ToggleOff else Haptic.ToggleOn,
+                                size = circleSize,
+                            )
+                        }
+                        if (canAddSongs) {
+                            CircleIconButton(
+                                icon = BitChordIcons.PlaylistAdd,
+                                contentDescription = stringResource(R.string.add_songs_to_playlist),
+                                palette = palette,
+                                onClick = { if (!searching) onAddSongs?.invoke() },
+                                haptic = Haptic.ToggleOn,
+                                size = circleSize,
+                            )
+                        }
+                        if (songs.isNotEmpty()) {
+                            CircleIconButton(
+                                icon = BitChordIcons.Shuffle,
+                                contentDescription = stringResource(R.string.shuffle),
+                                palette = palette,
+                                onClick = { if (!searching) onShuffle() },
+                                haptic = Haptic.Resume,
+                                size = circleSize,
+                            )
+                            ReleasePlayOrb(
+                                palette = palette,
+                                isPlaying = isPlaying,
+                                onClick = { if (!searching) onPlay() },
+                                size = playOrbSize,
+                                reduceDynamicBlur = reduceDynamicBlur,
+                            )
+                            CircleIconButton(
+                                icon = BitChordIcons.Search,
+                                contentDescription = stringResource(R.string.search_this_list),
+                                palette = palette,
+                                onClick = { if (!searching) onSearch() },
+                                size = circleSize,
+                            )
+                        }
+                        onMore?.let { more ->
+                            CircleIconButton(
+                                icon = Icons.Rounded.MoreHoriz,
+                                contentDescription = stringResource(R.string.more),
+                                palette = palette,
+                                onClick = { if (!searching) more(songs) },
+                                size = circleSize,
+                            )
+                        }
                     }
-                    if (canAddSongs) {
-                        CircleIconButton(
-                            icon = BitChordIcons.PlaylistAdd,
-                            contentDescription = stringResource(R.string.add_songs_to_playlist),
-                            palette = palette,
-                            onClick = onAddSongs,
-                            haptic = Haptic.ToggleOn,
-                            size = circleSize,
-                        )
-                    }
-                    if (songs.isNotEmpty()) {
-                        CircleIconButton(
-                            icon = BitChordIcons.Shuffle,
-                            contentDescription = stringResource(R.string.shuffle),
-                            palette = palette,
-                            onClick = onShuffle,
-                            haptic = Haptic.Resume,
-                            size = circleSize,
-                        )
-                        PlayPill(
-                            onClick = onPlay,
-                            iconOnly = true,
-                            size = circleSize,
-                        )
-                        CircleIconButton(
-                            icon = if (searching) Icons.Rounded.Close else BitChordIcons.Search,
-                            contentDescription = stringResource(
-                                if (searching) R.string.close_search else R.string.search_this_list,
-                            ),
-                            palette = palette,
-                            onClick = onSearch,
-                            size = circleSize,
-                        )
-                    }
-                    onMore?.let { more ->
-                        CircleIconButton(
-                            icon = Icons.Rounded.MoreHoriz,
-                            contentDescription = stringResource(R.string.more),
-                            palette = palette,
-                            onClick = { more(songs) },
-                            size = circleSize,
-                        )
+
+                    if (songs.isNotEmpty() && (searching || searchProgress > 0.01f)) {
+                        val focus = remember { FocusRequester() }
+                        LaunchedEffect(autoFocusSearch, searching) {
+                            if (searching && autoFocusSearch) {
+                                focus.requestFocus()
+                                onSearchFocused()
+                            }
+                        }
+                        val barSurfaceModifier = if (reduceDynamicBlur) {
+                            Modifier
+                                .clip(PILL_SHAPE)
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+                                .border(0.5.dp, Color.White.copy(alpha = 0.14f), PILL_SHAPE)
+                        } else {
+                            Modifier
+                                .lightweightLiquidGlass(
+                                    shape = PILL_SHAPE,
+                                    fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .width(morphWidth)
+                                .height(46.dp)
+                                .graphicsLayer {
+                                    alpha = (searchProgress * 1.5f).coerceIn(0f, 1f)
+                                }
+                                .then(barSurfaceModifier)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = BitChordIcons.Search,
+                                contentDescription = null,
+                                tint = palette.onBackgroundVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Box(Modifier.weight(1f)) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.search_this_list),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = palette.onBackgroundVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = query,
+                                    onValueChange = onQueryChange,
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.onBackground),
+                                    cursorBrush = SolidColor(palette.accent),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(focus),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onCloseSearch),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.close_search),
+                                    tint = palette.onBackgroundVariant,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1155,101 +1356,164 @@ private fun ReleaseHeader(
 }
 
 /**
- * The filter box, shown under the header while the search circle is lit.
- *
- * Live rather than submit-on-enter, and for the same reason the Local Music
- * one is (see `LocalSearchField`): the list it narrows is already in memory, so
- * there is nothing for a submit action to wait for.
- *
- * Glass rather than a filled field — it is one of the header's controls that
- * happens to be typed into, and it sits close enough to the circles that a
- * Material text field beside them would read as a different app's furniture.
+ * Artwork-tinted circular Play orb for release headers (albums & playlists).
+ * Features a WCAG-contrasting icon, glossy top sheen, specular rim, and a soft
+ * caustic radial glow (simplified under reduced-blur settings).
  */
 @Composable
-private fun DetailSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onClose: () -> Unit,
-    autoFocus: Boolean,
-    onFocused: () -> Unit,
+private fun ReleasePlayOrb(
     palette: ArtworkPalette,
-    type: BrowseType,
+    isPlaying: Boolean = false,
+    onClick: () -> Unit,
+    size: Dp,
+    reduceDynamicBlur: Boolean,
+    modifier: Modifier = Modifier,
 ) {
-    // Opened by a tap on a button, which is as clear a statement of intent as
-    // the keyboard is going to get — so it comes up with the field rather than
-    // making the tap land twice. Once only: see [autoFocus]'s owner.
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(autoFocus) {
-        if (autoFocus) {
-            focus.requestFocus()
-            onFocused()
-        }
+    val haptics = rememberHaptics()
+    val accent = palette.accent
+    val iconTint = if (accent.luminance() > 0.42f) Color(0xFF0A0A0D) else Color.White
+    val rimBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.42f),
+                Color.White.copy(alpha = 0.08f),
+            ),
+        )
     }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = HEADER_GUTTER)
-            .padding(bottom = 10.dp)
-            .height(46.dp)
-            .clip(PILL_SHAPE)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.10f), PILL_SHAPE)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val sheenBrush = remember {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.34f),
+            0.52f to Color.Transparent,
+        )
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .then(
+                if (reduceDynamicBlur) {
+                    Modifier
+                } else {
+                    Modifier.drawBehind {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = 0.40f),
+                                    Color.Transparent,
+                                ),
+                                radius = size.toPx() * 0.85f,
+                            ),
+                            radius = size.toPx() * 0.85f,
+                        )
+                    }
+                },
+            )
+            .clip(CircleShape)
+            .background(accent, CircleShape)
+            .background(sheenBrush, CircleShape)
+            .border(1.dp, rimBrush, CircleShape)
+            .clickable {
+                haptics.play(if (isPlaying) Haptic.ToggleOff else Haptic.Resume)
+                onClick()
+            },
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = BitChordIcons.Search,
-            contentDescription = null,
-            tint = palette.onBackgroundVariant,
-            modifier = Modifier.size(18.dp),
+            imageVector = if (isPlaying) Icons.Rounded.Pause else BitChordIcons.Play,
+            contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
+            tint = iconTint,
+            modifier = Modifier.size(size * 0.48f),
         )
-        Spacer(Modifier.width(10.dp))
-        Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.search_this_list),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = palette.onBackgroundVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.onBackground),
-                cursorBrush = SolidColor(palette.accent),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focus),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                // Clearing and closing are the same gesture: an empty filter
-                // showing an unfiltered list is a row of furniture with nothing
-                // left to do.
-                .clickable { if (query.isEmpty()) onClose() else onQueryChange("") },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(
-                    if (query.isEmpty()) R.string.close_search else R.string.clear_search,
-                ),
-                tint = palette.onBackgroundVariant,
-                modifier = Modifier.size(17.dp),
-            )
-        }
     }
 }
 
-private fun List<Song>.sortedForDetail(sort: SongSort): List<Song> = when (sort) {
+internal data class KeyedDetailSong(val key: String, val song: Song)
+
+internal fun assignDetailSongKeys(rawSongs: List<Song>): List<KeyedDetailSong> {
+    val counts = HashMap<String, Int>(rawSongs.size)
+    return rawSongs.map { song ->
+        val setId = song.setVideoId?.takeIf { it.isNotBlank() }
+        val key = if (setId != null) {
+            "set:$setId"
+        } else {
+            val occ = counts.getOrDefault(song.videoId, 0)
+            counts[song.videoId] = occ + 1
+            "${song.videoId}#$occ"
+        }
+        KeyedDetailSong(key, song)
+    }
+}
+
+private fun List<KeyedDetailSong>.sortedForDetailKeyed(
+    sort: SongSort,
+    activityStats: ActivityStatsSnapshot = ActivityStatsSnapshot(),
+): List<KeyedDetailSong> = when (sort) {
     SongSort.DEFAULT -> this
+    SongSort.RECENTLY_PLAYED -> withIndex()
+        .sortedWith(
+            compareByDescending<IndexedValue<KeyedDetailSong>> { (_, entry) ->
+                activityStats.songs[entry.song.videoId]?.lastPlayedAt ?: 0L
+            }.thenBy { (position, _) -> position },
+        )
+        .map { it.value }
+    SongSort.MOST_PLAYED -> withIndex()
+        .sortedWith(
+            compareByDescending<IndexedValue<KeyedDetailSong>> { (_, entry) ->
+                activityStats.songs[entry.song.videoId]?.playCount ?: 0
+            }.thenByDescending { (_, entry) ->
+                activityStats.songs[entry.song.videoId]?.lastPlayedAt ?: 0L
+            }.thenBy { (position, _) -> position },
+        )
+        .map { it.value }
+    SongSort.TITLE_ASC -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.title })
+    SongSort.TITLE_DESC -> sortedWith(compareByDescending(String.CASE_INSENSITIVE_ORDER) { it.song.title })
+    SongSort.DATE_ADDED_ASC -> withIndex()
+        .sortedWith(
+            compareBy<IndexedValue<KeyedDetailSong>> { (_, entry) ->
+                entry.song.localDateAddedSeconds ?: Long.MAX_VALUE
+            }.thenBy { (position, _) -> position },
+        )
+        .map { it.value }
+    SongSort.DATE_ADDED_DESC -> withIndex()
+        .sortedWith(
+            compareByDescending<IndexedValue<KeyedDetailSong>> { (_, entry) ->
+                entry.song.localDateAddedSeconds ?: Long.MIN_VALUE
+            }.thenByDescending { (position, _) -> position },
+        )
+        .map { it.value }
+}
+
+private fun List<KeyedDetailSong>.matchingKeyed(query: String): List<IndexedValue<KeyedDetailSong>> {
+    val all = withIndex().toList()
+    if (query.isBlank()) return all
+    return all.filter { (_, entry) ->
+        val song = entry.song
+        song.title.contains(query, ignoreCase = true) ||
+            song.artist.contains(query, ignoreCase = true) ||
+            song.albumName?.contains(query, ignoreCase = true) == true
+    }
+}
+
+internal fun List<Song>.sortedForDetail(
+    sort: SongSort,
+    activityStats: ActivityStatsSnapshot = ActivityStatsSnapshot(),
+): List<Song> = when (sort) {
+    SongSort.DEFAULT -> this
+    SongSort.RECENTLY_PLAYED -> withIndex()
+        .sortedWith(
+            compareByDescending<IndexedValue<Song>> { (_, song) ->
+                activityStats.songs[song.videoId]?.lastPlayedAt ?: 0L
+            }.thenBy { (position, _) -> position },
+        )
+        .map { it.value }
+    SongSort.MOST_PLAYED -> withIndex()
+        .sortedWith(
+            compareByDescending<IndexedValue<Song>> { (_, song) ->
+                activityStats.songs[song.videoId]?.playCount ?: 0
+            }.thenByDescending { (_, song) ->
+                activityStats.songs[song.videoId]?.lastPlayedAt ?: 0L
+            }.thenBy { (position, _) -> position },
+        )
+        .map { it.value }
     SongSort.TITLE_ASC -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
     SongSort.TITLE_DESC -> sortedWith(compareByDescending(String.CASE_INSENSITIVE_ORDER) { it.title })
     // A catalogue row carries no added date, so its place in the running
@@ -1298,25 +1562,38 @@ private fun ArtistHeader(
     palette: ArtworkPalette,
     artHeight: Dp,
     appleArt: AppleArtistArt?,
+    signature: ArtistSignature?,
 ) {
     Box(Modifier.fillMaxWidth()) {
         Spacer(Modifier.fillMaxWidth().height(artHeight + HEADER_DROP - ARTIST_HEADER_LIFT))
         val logoUrl = appleArt?.logoUrl
-        // Whether the logo has actually been drawn. Until it has — a first fetch
-        // of an Apple logo is a few hundred KB the CDN may still be resizing — the
-        // name stands in for it, so the header is never left with nothing in it.
-        var logoShown by remember(logoUrl) { mutableStateOf(false) }
-        if (appleArt != null && logoUrl != null) {
+        // Secondary provider: drawn only when Apple has no title logo.
+        val signatureUrl = signature?.imageUrl.takeIf { logoUrl == null }
+        val imageUrl = logoUrl ?: signatureUrl
+        val tint = if (logoUrl == null && signature?.format == "svg") {
+            ColorFilter.tint(Color.White)
+        } else {
+            null
+        }
+        var logoShown by remember(imageUrl) { mutableStateOf(false) }
+        if (imageUrl != null) {
             val context = LocalPlatformContext.current
-            var attempt by remember(logoUrl) { mutableIntStateOf(0) }
-            var failed by remember(logoUrl) { mutableStateOf(false) }
-            // Remembered, and at the size the URL already names: nothing about the
-            // load waits on layout to decide how big to decode, and a recomposition
-            // can't hand Coil a new request that cancels the one in flight.
-            val request = remember(logoUrl, attempt) {
-                ImageRequest.Builder(context).data(logoUrl).size(coil3.size.Size.ORIGINAL).build()
+            var attempt by remember(imageUrl) { mutableIntStateOf(0) }
+            var failed by remember(imageUrl) { mutableStateOf(false) }
+            val isSignatureSvg = logoUrl == null && signature?.format == "svg"
+            val isSignatureScan = logoUrl == null && signature != null && !isSignatureSvg
+            val aspect = (if (logoUrl != null) appleArt?.logoAspect else signature?.aspect)
+                ?.coerceIn(0.4f, 6f) ?: 1f
+            val request = remember(imageUrl, attempt) {
+                ImageRequest.Builder(context).data(imageUrl).apply {
+                    if (isSignatureSvg) {
+                        size(SVG_DECODE_WIDTH, (SVG_DECODE_WIDTH / aspect).roundToInt())
+                    } else {
+                        size(coil3.size.Size.ORIGINAL)
+                    }
+                    if (isSignatureScan) transformations(SignatureInkTransformation)
+                }.build()
             }
-            // A dropped fetch gets two more tries before the name is left in place.
             LaunchedEffect(failed) {
                 if (failed && attempt < LOGO_RETRIES) {
                     delay(LOGO_RETRY_DELAY_MS)
@@ -1324,36 +1601,47 @@ private fun ArtistHeader(
                     attempt++
                 }
             }
-            // Apple's own title logo stands in for the name, laid over its photo.
-            // Capped in height as well as width: a logo set on two or three
-            // lines is nearly square, and by width alone it would swallow the
-            // photograph it is meant to sit on.
-            val aspect = appleArt.logoAspect.coerceIn(0.4f, 6f)
-            val maxLogoHeight = artHeight * ARTIST_LOGO_MAX_HEIGHT
-            AsyncImage(
-                model = request,
-                contentDescription = page.title,
-                contentScale = ContentScale.Fit,
-                onState = { state ->
-                    when (state) {
-                        is AsyncImagePainter.State.Success -> logoShown = true
-                        is AsyncImagePainter.State.Error -> failed = true
-                        else -> Unit
-                    }
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(top = 14.dp, bottom = 20.dp)
-                    // Sized from the incoming width in layout rather than through a
-                    // BoxWithConstraints, which would subcompose the image.
-                    .layout { measurable, constraints ->
-                        val widest = constraints.maxWidth * ARTIST_LOGO_WIDTH
-                        val height = minOf(widest / aspect, maxLogoHeight.toPx()).roundToInt()
-                        val width = (height * aspect).roundToInt()
-                        val placeable = measurable.measure(Constraints.fixed(width, height))
-                        layout(width, height) { placeable.place(0, 0) }
+            val isSignature = logoUrl == null && signature != null
+            val sizeFactor = if (isSignature) SIGNATURE_SCALE else 1f
+            val maxLogoHeight = artHeight * ARTIST_LOGO_MAX_HEIGHT * sizeFactor
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = page.title,
+                    contentScale = ContentScale.Fit,
+                    colorFilter = tint,
+                    onState = { state ->
+                        when (state) {
+                            is AsyncImagePainter.State.Success -> logoShown = true
+                            is AsyncImagePainter.State.Error -> {
+                                val cause = state.result.throwable.let { "${it.javaClass.simpleName}: ${it.message}" }
+                                Log.d("ArtistHeader", "image load failed: $imageUrl attempt $attempt cause=$cause")
+                                failed = true
+                            }
+                            else -> Unit
+                        }
                     },
-            )
+                    modifier = Modifier
+                        .padding(top = 14.dp, bottom = if (isSignature) 6.dp else 20.dp)
+                        .layout { measurable, constraints ->
+                            val widest = constraints.maxWidth * ARTIST_LOGO_WIDTH * sizeFactor
+                            val height = minOf(widest / aspect, maxLogoHeight.toPx()).roundToInt()
+                            val width = (height * aspect).roundToInt()
+                            val placeable = measurable.measure(Constraints.fixed(width, height))
+                            layout(width, height) { placeable.place(0, 0) }
+                        },
+                )
+                if (isSignature && logoShown) {
+                    SignedByCaption(
+                        name = page.title,
+                        palette = palette,
+                        modifier = Modifier.padding(horizontal = HEADER_GUTTER).padding(bottom = 20.dp),
+                    )
+                }
+            }
         }
         if (!logoShown) Text(
             text = page.title,
@@ -1513,6 +1801,7 @@ private val SOFT_FOOT_BLUR = 48.dp
 @Composable
 private fun ActionRow(
     palette: ArtworkPalette,
+    isPlaying: Boolean = false,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
     bottomSpace: Dp = 22.dp,
@@ -1540,6 +1829,7 @@ private fun ActionRow(
         )
 
         PlayPill(
+            isPlaying = isPlaying,
             onClick = onPlay,
             iconOnly = true,
             size = ARTIST_PLAY_BUTTON,
@@ -1575,6 +1865,7 @@ private fun ActionRow(
  */
 @Composable
 private fun PlayPill(
+    isPlaying: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 32.dp,
@@ -1590,13 +1881,15 @@ private fun PlayPill(
     // Resume rather than a flat tap: this button starts a queue, and the rising
     // pair says so.
     val haptics = rememberHaptics()
+    val pauseLabel = stringResource(R.string.pause)
+    val playLabel = stringResource(R.string.play)
     if (iconOnly && cutout) {
         Box(
             modifier = modifier
                 .size(size)
                 .clip(CircleShape)
                 .clickable {
-                    haptics.play(Haptic.Resume)
+                    haptics.play(if (isPlaying) Haptic.ToggleOff else Haptic.Resume)
                     onClick()
                 }
                 // Offscreen so the clear below cuts the circle drawn under it,
@@ -1607,26 +1900,47 @@ private fun PlayPill(
                     val box = this.size.minDimension * iconScale
                     val unit = box / 24f
                     val origin = Offset((this.size.width - box) / 2f, (this.size.height - box) / 2f)
-                    val triangle = androidx.compose.ui.graphics.Path().apply {
-                        moveTo(origin.x + 6.8f * unit, origin.y + 4.8f * unit)
-                        lineTo(origin.x + 19.2f * unit, origin.y + 12f * unit)
-                        lineTo(origin.x + 6.8f * unit, origin.y + 19.2f * unit)
-                        close()
+                    if (isPlaying) {
+                        val barWidth = 3.6f * unit
+                        val barHeight = 14.4f * unit
+                        val barRadius = androidx.compose.ui.geometry.CornerRadius(1.2f * unit, 1.2f * unit)
+                        val top = origin.y + 4.8f * unit
+                        drawRoundRect(
+                            color = Color.Black,
+                            topLeft = Offset(origin.x + 6.4f * unit, top),
+                            size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
+                            cornerRadius = barRadius,
+                            blendMode = BlendMode.Clear,
+                        )
+                        drawRoundRect(
+                            color = Color.Black,
+                            topLeft = Offset(origin.x + 14.0f * unit, top),
+                            size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
+                            cornerRadius = barRadius,
+                            blendMode = BlendMode.Clear,
+                        )
+                    } else {
+                        val triangle = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(origin.x + 6.8f * unit, origin.y + 4.8f * unit)
+                            lineTo(origin.x + 19.2f * unit, origin.y + 12f * unit)
+                            lineTo(origin.x + 6.8f * unit, origin.y + 19.2f * unit)
+                            close()
+                        }
+                        drawPath(triangle, Color.Black, blendMode = BlendMode.Clear)
+                        // The same round-joined pen the icon is drawn with.
+                        drawPath(
+                            triangle,
+                            Color.Black,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 2f * unit,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                join = androidx.compose.ui.graphics.StrokeJoin.Round,
+                            ),
+                            blendMode = BlendMode.Clear,
+                        )
                     }
-                    drawPath(triangle, Color.Black, blendMode = BlendMode.Clear)
-                    // The same round-joined pen the icon is drawn with.
-                    drawPath(
-                        triangle,
-                        Color.Black,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(
-                            width = 2f * unit,
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                            join = androidx.compose.ui.graphics.StrokeJoin.Round,
-                        ),
-                        blendMode = BlendMode.Clear,
-                    )
                 }
-                .semantics { contentDescription = "Play" },
+                .semantics { contentDescription = if (isPlaying) pauseLabel else playLabel },
         )
         return
     }
@@ -1636,7 +1950,7 @@ private fun PlayPill(
             .clip(CircleShape)
             .background(containerColor)
             .clickable {
-                haptics.play(Haptic.Resume)
+                haptics.play(if (isPlaying) Haptic.ToggleOff else Haptic.Resume)
                 onClick()
             }
             .then(if (iconOnly) Modifier else Modifier.padding(horizontal = horizontalPadding)),
@@ -1644,15 +1958,15 @@ private fun PlayPill(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = BitChordIcons.Play,
-            contentDescription = if (iconOnly) stringResource(R.string.play) else null,
+            imageVector = if (isPlaying) Icons.Rounded.Pause else BitChordIcons.Play,
+            contentDescription = if (iconOnly) (if (isPlaying) pauseLabel else playLabel) else null,
             tint = contentColor,
             modifier = Modifier.size(if (iconOnly) size * iconScale else 18.dp),
         )
         if (!iconOnly) {
             Spacer(Modifier.width(8.dp))
             Text(
-                text = stringResource(R.string.play),
+                text = if (isPlaying) pauseLabel else playLabel,
                 style = MaterialTheme.typography.titleMedium,
                 color = contentColor,
             )
@@ -1781,6 +2095,76 @@ private fun StatChip(icon: ImageVector, text: String, palette: ArtworkPalette) {
  * something — otherwise a two-line bio would show a toggle with nothing
  * behind it to reveal.
  */
+/** "Signed by Name" — the artist's name in bold, whatever order the language puts it in. */
+@Composable
+private fun SignedByCaption(
+    name: String,
+    palette: ArtworkPalette,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Center,
+) {
+    val signed = stringResource(R.string.signed_by, name)
+    val nameAt = signed.indexOf(name)
+    Text(
+        text = buildAnnotatedString {
+            append(signed)
+            if (nameAt >= 0) {
+                addStyle(SpanStyle(fontWeight = FontWeight.Bold), nameAt, nameAt + name.length)
+            }
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = palette.onBackground.copy(alpha = 0.8f),
+        textAlign = textAlign,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+/**
+ * The handwritten signature with its signed-by line, closing the About section of an artist whose
+ * header already carries Apple's title logo.
+ */
+@Composable
+private fun AboutSignature(
+    signature: ArtistSignature,
+    name: String,
+    palette: ArtworkPalette,
+    horizontalPadding: Dp,
+) {
+    val context = LocalPlatformContext.current
+    val isSvg = signature.format == "svg"
+    val aspect = signature.aspect.coerceIn(0.4f, 6f)
+    val request = remember(signature.imageUrl) {
+        ImageRequest.Builder(context).data(signature.imageUrl).apply {
+            if (isSvg) {
+                size(SVG_DECODE_WIDTH, (SVG_DECODE_WIDTH / aspect).roundToInt())
+            } else {
+                size(coil3.size.Size.ORIGINAL)
+                transformations(SignatureInkTransformation)
+            }
+        }.build()
+    }
+    var loaded by remember(signature.imageUrl) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding),
+        horizontalAlignment = Alignment.Start,
+    ) {
+        AsyncImage(
+            model = request,
+            contentDescription = name,
+            contentScale = ContentScale.Fit,
+            colorFilter = if (isSvg) ColorFilter.tint(Color.White) else null,
+            onState = { if (it is AsyncImagePainter.State.Success) loaded = true },
+            modifier = Modifier
+                .padding(top = 20.dp, bottom = 6.dp)
+                .height(ABOUT_LOGO_HEIGHT)
+                .aspectRatio(aspect),
+        )
+        if (loaded) SignedByCaption(name = name, palette = palette, textAlign = TextAlign.Start)
+    }
+}
+
 @Composable
 private fun AboutSection(
     title: String,
@@ -1789,6 +2173,8 @@ private fun AboutSection(
     horizontalPadding: Dp = ABOUT_GUTTER,
     /** Drawn under the text. */
     stats: (@Composable () -> Unit)? = null,
+    /** Drawn last, under the stats. */
+    footer: (@Composable () -> Unit)? = null,
 ) {
     var expanded by remember(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
@@ -1832,6 +2218,7 @@ private fun AboutSection(
             Spacer(Modifier.height(if (text != null) 12.dp else 4.dp))
             stats()
         }
+        footer?.invoke()
     }
 }
 

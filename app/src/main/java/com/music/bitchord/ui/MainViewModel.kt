@@ -25,6 +25,7 @@ import com.music.bitchord.data.AppUpdateChecker
 import com.music.bitchord.data.FestivalRemoteConfig
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.LikeState
+import com.music.bitchord.data.NetworkMonitor
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.melody.MelodyEngine
 import com.music.bitchord.data.melody.MelodyMood
@@ -85,6 +86,7 @@ import com.music.bitchord.data.model.SubscriptionState
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.model.UserPlaylist
 import com.music.bitchord.playback.QueueSource
+import com.music.bitchord.ui.components.HomeMood
 import com.music.bitchord.ui.components.PlaylistMembershipCache
 import com.music.bitchord.data.model.SearchHistoryEntity
 import com.music.bitchord.data.model.EntityType
@@ -99,6 +101,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -118,6 +121,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -130,8 +134,21 @@ import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.playback.AudioCache
 import com.music.bitchord.playback.StreamChoice
+import com.music.bitchord.data.spotify.LocalPlaylist
+import com.music.bitchord.download.SavedCollection
 import com.music.bitchord.ui.screens.CACHE_FOLDER_BROWSE_ID
+import com.music.bitchord.ui.screens.OFFLINE_SEARCH_FILTERS
+import com.music.bitchord.ui.screens.ON_DEVICE_BROWSE_ID
+import com.music.bitchord.ui.screens.OfflineDetailSource
+import com.music.bitchord.ui.screens.OfflineHomeSnapshot
+import com.music.bitchord.ui.screens.OfflineSearchBadge
+import com.music.bitchord.ui.screens.OnDeviceAlbumEntry
+import com.music.bitchord.ui.screens.OnDeviceSongEntry
+import com.music.bitchord.ui.screens.buildOfflineHomeSnapshot
 import com.music.bitchord.ui.screens.matchesSearch
+import com.music.bitchord.ui.screens.mergeOnDeviceSongs
+import com.music.bitchord.ui.screens.projectOfflineSearch
+import com.music.bitchord.ui.screens.resolveOfflineDetailEligibility
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -267,6 +284,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _moodGenreShelves = MutableStateFlow<UiState<List<HomeShelf>>>(UiState.Loading)
     val moodGenreShelves: StateFlow<UiState<List<HomeShelf>>> = _moodGenreShelves.asStateFlow()
 
+    private val _selectedHomeMood = MutableStateFlow(HomeMood.ALL)
+    val selectedHomeMood: StateFlow<HomeMood> = _selectedHomeMood.asStateFlow()
+
+    private val _moodHomeFeed = MutableStateFlow<UiState<List<HomeShelf>>?>(null)
+    val moodHomeFeed: StateFlow<UiState<List<HomeShelf>>?> = _moodHomeFeed.asStateFlow()
+
+    private val homeMoodFeedCache = mutableMapOf<Pair<String?, HomeMood>, List<HomeShelf>>()
+    private var homeMoodFeedJob: Job? = null
+
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
 
@@ -314,6 +340,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val _typeaheadResults = MutableStateFlow<List<SearchResult>>(emptyList())
     val typeaheadResults: StateFlow<List<SearchResult>> = _typeaheadResults.asStateFlow()
+
+    /** Provenance badges for Offline Search song hits (`Downloaded`, `Local`, `Cached`). */
+    private val _offlineSongBadges = MutableStateFlow<Map<String, OfflineSearchBadge>>(emptyMap())
+    val offlineSongBadges: StateFlow<Map<String, OfflineSearchBadge>> = _offlineSongBadges.asStateFlow()
+
+    /** Provenance badges for Offline Search playlist hits (`Downloaded`, `Local`). */
+    private val _offlineBrowseBadges = MutableStateFlow<Map<String, OfflineSearchBadge>>(emptyMap())
+    val offlineBrowseBadges: StateFlow<Map<String, OfflineSearchBadge>> = _offlineBrowseBadges.asStateFlow()
+
+    @Volatile
+    private var onDeviceEntriesLoaded = false
+
+    @Volatile
+    private var cachedSongsLoaded = false
+
+    @Volatile
+    private var cachedSongsSnapshot: List<Song> = emptyList()
+
+    private fun isOfflineNow(): Boolean =
+        AppSettings.offlineMode.value || !NetworkMonitor.online.value
 
     /** Where the Search tab looks — see [setSearchSource]. */
     private val _searchSource = MutableStateFlow(SearchSource.YOUTUBE)
@@ -488,8 +534,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lyricsFor = key
         lyricsGeneration += 1
         val generation = lyricsGeneration
+        val preferredProvider = AppSettings.preferredLyricsProvider(videoId)
         currentLyricsRequest = LyricsRequest(videoId, title, artist, durationMs, album)
-        selectedLyricsSource = null
+        selectedLyricsSource = preferredProvider
         manualLyricsJobs.values.forEach(Job::cancel)
         manualLyricsJobs.clear()
         lyricsProviderResults.clear()
@@ -525,8 +572,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 lyricsFor = null
                 return@launch
             }
-            val found = LyricsRepository.lyrics(
-                videoId, title, artist, durationMs, album, sources,
+            val preferredHit = preferredProvider?.let { preferred ->
+                LyricsRepository.lyrics(
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    durationMs = durationMs,
+                    album = album,
+                    sources = setOf(preferred),
+                    order = listOf(preferred),
+                    prioritizeSyllableSync = false,
+                    onSourceStarted = { source -> providerStarted(generation, source) },
+                    onSourceResult = { source, result ->
+                        providerFinished(generation, source, result)
+                    },
+                    onSourceCancelled = { source -> providerCancelled(generation, source) },
+                )
+            }
+            val found = preferredHit ?: LyricsRepository.lyrics(
+                videoId, title, artist, durationMs, album,
+                if (preferredProvider != null) sources - preferredProvider else sources,
                 AppSettings.lyricsSourceOrder.value, AppSettings.prioritizeSyllableSync.value,
                 onSourceStarted = { source -> providerStarted(generation, source) },
                 onSourceResult = { source, result ->
@@ -550,14 +615,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         when (_lyricsProviderStates.value[source]) {
             LyricsProviderState.FOUND -> {
                 selectedLyricsSource = source
+                AppSettings.setPreferredLyricsProvider(request.videoId, source)
                 lyricsProviderResults[source]?.let(::showLyricsResult)
             }
             LyricsProviderState.FETCHING -> {
                 // Apply it as soon as the already-running automatic attempt completes.
                 selectedLyricsSource = source
+                AppSettings.setPreferredLyricsProvider(request.videoId, source)
             }
             LyricsProviderState.NOT_FETCHED, null -> {
                 selectedLyricsSource = source
+                AppSettings.setPreferredLyricsProvider(request.videoId, source)
                 fetchLyricsProvider(request, lyricsGeneration, source)
             }
             LyricsProviderState.NOT_FOUND -> Unit
@@ -768,6 +836,53 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val _detailStack = MutableStateFlow<List<DetailPage>>(emptyList())
     val detailStack: StateFlow<List<DetailPage>> = _detailStack.asStateFlow()
+
+    private val _onDeviceEntries = MutableStateFlow<List<OnDeviceSongEntry>>(emptyList())
+    val onDeviceEntries: StateFlow<List<OnDeviceSongEntry>> = _onDeviceEntries.asStateFlow()
+
+    private val _hasStoragePermission = MutableStateFlow(
+        LocalMediaRepository.hasStoragePermission(app),
+    )
+
+    private var offlineHomeRefreshJob: Job? = null
+
+    @Suppress("UNCHECKED_CAST")
+    val offlineHomeSnapshot: StateFlow<OfflineHomeSnapshot> = combine(
+        _onDeviceEntries,
+        Downloads.collections,
+        Downloads.saved,
+        com.music.bitchord.data.spotify.LocalPlaylistStore.playlists,
+        AppSettings.showCacheFolder,
+        _hasStoragePermission,
+        AppSettings.localMusicUseAllFolders,
+        AppSettings.localMusicSelectedFolders,
+        AppSettings.localMusicCustomSafUris,
+    ) { values ->
+        val entries = values[0] as List<OnDeviceSongEntry>
+        @Suppress("UNUSED_VARIABLE")
+        val collectionsMap = values[1] as Map<String, SavedCollection>
+        @Suppress("UNUSED_VARIABLE")
+        val savedMap = values[2] as Map<String, String>
+        val localPlaylists = values[3] as List<LocalPlaylist>
+        val showCacheFolder = values[4] as Boolean
+        val hasStoragePermission = values[5] as Boolean
+        val useAllFolders = values[6] as Boolean
+        val selectedFolders = values[7] as Set<String>
+        val customSafUris = values[8] as Set<String>
+        val hasLocalAccess = hasStoragePermission ||
+            (!useAllFolders && selectedFolders.isNotEmpty()) ||
+            customSafUris.isNotEmpty()
+        val downloadedCollections = Downloads.collectionsAmong(entries.map { it.song })
+        buildOfflineHomeSnapshot(
+            onDeviceEntries = entries,
+            downloadedCollections = downloadedCollections,
+            localPlaylists = localPlaylists,
+            isCacheBrowseAvailable = showCacheFolder,
+            hasStoragePermission = hasLocalAccess,
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, OfflineHomeSnapshot())
 
     /** In-memory cache for newly created/imported playlists to bridge YouTube Music's backend indexing delay. */
     private val preseededSongs = java.util.concurrent.ConcurrentHashMap<String, List<Song>>()
@@ -1165,30 +1280,62 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         toAdd: List<UserPlaylist>,
         toRemove: List<UserPlaylist>,
         song: Song,
-        onResult: (added: Int, removed: Int) -> Unit = { _, _ -> },
+        onResult: (added: Int, removed: Int, alreadyThere: Int, failed: Int) -> Unit = { _, _, _, _ -> },
     ) {
-        if (!requireSignIn()) return
+        if (toAdd.isEmpty() && toRemove.isEmpty()) {
+            onResult(0, 0, 0, 0)
+            return
+        }
+        val hasRemote = (toAdd + toRemove).any {
+            com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(it.playlistId) == null
+        }
+        if (hasRemote && !requireSignIn()) return
         val writeProfile = authStore.queueMixProfile()
+        val canWrite = { authStore.queueMixProfile() == writeProfile }
         viewModelScope.launch {
+            val hasRemoteAdd = toAdd.any {
+                com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(it.playlistId) == null
+            }
+            // Prefetch authoritative membership once for all remote additions instead of once per playlist.
+            val prefetchedMembership = if (hasRemoteAdd && !song.isLocalOnly && writeProfile != null) {
+                runCatching {
+                    YtMusicRepository.getPlaylistMembership(song.videoId, canWrite).getOrNull()
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (!canWrite()) return@launch
+
             var addedCount = 0
             var removedCount = 0
+            var alreadyThereCount = 0
+            var failedCount = 0
 
-            toRemove.forEach { playlist ->
-                if (authStore.queueMixProfile() != writeProfile) return@launch
-                if (removeOne(playlist, song)) {
-                    removedCount++
+            coroutineScope {
+                val removeJobs = toRemove.map { playlist ->
+                    async {
+                        if (!canWrite()) return@async false
+                        removeOne(playlist, song)
+                    }
                 }
+                val addJobs = toAdd.map { playlist ->
+                    async {
+                        if (!canWrite()) return@async AddOutcome.FAILED
+                        addOne(playlist, song, prefetchedMembership)
+                    }
+                }
+                val removeResults = removeJobs.awaitAll()
+                val addResults = addJobs.awaitAll()
+                if (!canWrite()) return@coroutineScope
+                removedCount = removeResults.count { it }
+                failedCount += removeResults.count { !it }
+                addedCount = addResults.count { it == AddOutcome.ADDED }
+                alreadyThereCount = addResults.count { it == AddOutcome.ALREADY_THERE }
+                failedCount += addResults.count { it == AddOutcome.FAILED }
             }
 
-            toAdd.forEach { playlist ->
-                if (authStore.queueMixProfile() != writeProfile) return@launch
-                val outcome = addOne(playlist, song)
-                if (outcome == AddOutcome.ADDED) {
-                    addedCount++
-                }
-            }
-
-            onResult(addedCount, removedCount)
+            if (!canWrite()) return@launch
+            onResult(addedCount, removedCount, alreadyThereCount, failedCount)
         }
     }
 
@@ -1197,7 +1344,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         song: Song,
         onResult: (added: Int, alreadyThere: Int, failed: Int) -> Unit = { _, _, _ -> },
     ) {
-        if (!requireSignIn() || playlists.isEmpty()) return
+        if (playlists.isEmpty()) return
+        val hasRemote = playlists.any {
+            com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(it.playlistId) == null
+        }
+        if (hasRemote && !requireSignIn()) return
         val writeProfile = authStore.queueMixProfile()
         viewModelScope.launch {
             val outcomes = playlists.map {
@@ -1217,7 +1368,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         songs: List<Song>,
         batchSize: Int = 35,
         onProgress: ((BulkAddProgress) -> Unit)? = null,
-        onResult: (added: Int, alreadyThere: Int, failed: Int) -> Unit = { _, _, _ -> },
+        onResult: (added: Int, alreadyThere: Int, failed: Int, skippedLocal: Int) -> Unit = { _, _, _, _ -> },
     ) {
         if (playlists.isEmpty() || songs.isEmpty()) return
         val writeProfile = authStore.queueMixProfile()
@@ -1226,6 +1377,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var totalAdded = 0
             var totalAlreadyThere = 0
             var totalFailed = 0
+            var totalSkippedLocal = 0
 
             playlists.forEach { playlist ->
                 val cleanId = playlist.playlistId.removePrefix("VL")
@@ -1255,9 +1407,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         totalFailed += songs.size
                         return@forEach
                     }
-                    val validSongs = songs.filter { it.videoId.isNotBlank() && !it.videoId.startsWith("local:") }
+                    val localSkipped = songs.count { it.isLocalOnly }
+                    totalSkippedLocal += localSkipped
+                    val validSongs = songs.filter { it.videoId.isNotBlank() && !it.isLocalOnly }
                     if (validSongs.isEmpty()) {
-                        totalFailed += songs.size
+                        totalFailed += (songs.size - localSkipped)
                         return@forEach
                     }
                     val chunks = validSongs.chunked(batchSize.coerceIn(10, 50))
@@ -1311,6 +1465,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             onSuccess = { addedMap ->
                                 consecutiveRateLimits = 0
                                 libraryStale = true
+                                com.music.bitchord.data.stats.ActivityStatsStore.recordPlaylistModified(playlist.browseId)
                                 chunk.forEach { song ->
                                     val newSetVideoId = addedMap[song.videoId]
                                     pickerMembership.added(writeProfile, song.videoId, cleanId, newSetVideoId)
@@ -1342,7 +1497,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            onResult(totalAdded, totalAlreadyThere, totalFailed)
+            onResult(totalAdded, totalAlreadyThere, totalFailed, totalSkippedLocal)
         }
     }
 
@@ -1417,7 +1572,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    private suspend fun addOne(playlist: UserPlaylist, song: Song): AddOutcome {
+    private suspend fun addOne(
+        playlist: UserPlaylist,
+        song: Song,
+        prefetchedMembership: Map<String, Boolean>? = null,
+    ): AddOutcome {
         val cleanId = playlist.playlistId.removePrefix("VL")
         if (com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(playlist.playlistId) != null) {
             val addedLocal = com.music.bitchord.data.spotify.LocalPlaylistStore.addSong(playlist.playlistId, song)
@@ -1428,6 +1587,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             return AddOutcome.ALREADY_THERE
         }
+        if (song.isLocalOnly) return AddOutcome.FAILED
         val writeProfile = authStore.queueMixProfile() ?: return AddOutcome.FAILED
         val canWrite = { authStore.queueMixProfile() == writeProfile }
         val openSongs = (_detailStack.value.firstOrNull { it.browseId == playlist.browseId }
@@ -1441,7 +1601,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         // Verify against authoritative server membership before adding to prevent duplicates.
         val alreadyOnServer = runCatching {
-            val containing = YtMusicRepository.getPlaylistMembership(song.videoId, canWrite).getOrNull()
+            val containing = prefetchedMembership ?: YtMusicRepository.getPlaylistMembership(song.videoId, canWrite).getOrNull()
             containing?.get(cleanId)
                 ?: YtMusicRepository.browseSongs(playlist.browseId).getOrNull()?.songs
                     ?.any { it.videoId == song.videoId } == true
@@ -1477,6 +1637,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 AddOutcome.FAILED
             },
         )
+    }
+
+    /**
+     * Creates an on-device playlist in [LocalPlaylistStore] without requiring
+     * a YouTube Music sign-in, optionally seeded with [songs] (local or YTM).
+     */
+    fun createLocalPlaylist(title: String, songs: List<Song> = emptyList()) {
+        val name = title.trim().ifBlank { text(R.string.new_playlist) }
+        val created = com.music.bitchord.data.spotify.LocalPlaylistStore.savePlaylist(name, songs)
+        AppSettings.addChordplayPlaylistId(created.browseId)
+        songs.forEach { s ->
+            PlaylistMembershipCache.add(created.id, s.videoId)
+            PlaylistMembershipCache.add(created.browseId, s.videoId)
+        }
     }
 
     /**
@@ -1827,6 +2001,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             libraryStale = true
+            com.music.bitchord.data.stats.ActivityStatsStore.recordPlaylistModified(browseId)
             pendingPlaylistAdditions[cleanId]?.let { pending ->
                 pendingPlaylistAdditions[cleanId] = pending.filterNot {
                     it.setVideoId == rowId || (it.videoId == song.videoId && matches.size == 1)
@@ -1851,6 +2026,99 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             onResult(true)
+        }
+    }
+
+    /** Removes multiple selected occurrences from an editable playlist in one pass. */
+    fun removeSongsFromPlaylist(browseId: String, songs: List<Song>, onResult: (Int, Int) -> Unit = { _, _ -> }) {
+        if (songs.isEmpty() || !canRemovePlaylistTrack(browseId)) {
+            onResult(0, songs.size)
+            return
+        }
+        val cleanId = browseId.removePrefix("VL")
+        val local = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
+        if (local != null) {
+            val store = com.music.bitchord.data.spotify.LocalPlaylistStore
+            var removedCount = 0
+            for (song in songs) {
+                if (store.removeOccurrence(local.id, song)) removedCount++
+            }
+            if (removedCount > 0) {
+                val remaining = store.getPlaylist(local.id)?.songs.orEmpty()
+                for (song in songs) {
+                    if (remaining.none { it.videoId == song.videoId }) {
+                        for (id in setOf(browseId, local.browseId, local.id)) PlaylistMembershipCache.remove(id, song.videoId)
+                    }
+                }
+                _detailStack.update { pages ->
+                    pages.map { if (it.browseId == browseId) it.copy(songs = UiState.Success(remaining)) else it }
+                }
+            }
+            onResult(removedCount, songs.size)
+            return
+        }
+        val writeProfile = authStore.queueMixProfile()
+        if (writeProfile == null) {
+            onResult(0, songs.size)
+            return
+        }
+        val canWrite = { authStore.queueMixProfile() == writeProfile && canRemovePlaylistTrack(browseId) }
+        viewModelScope.launch {
+            val tracks = YtMusicRepository.completePlaylistTracks("VL$cleanId", canWrite).getOrNull().orEmpty()
+            val usedSetIds = mutableSetOf<String>()
+            val pairs = mutableListOf<Pair<String, String>>()
+            for (song in songs) {
+                val matches = tracks.filter { it.videoId == song.videoId }
+                val row = if (song.setVideoId == null) {
+                    matches.firstOrNull { it.setVideoId != null && it.setVideoId !in usedSetIds }
+                } else {
+                    matches.firstOrNull { it.setVideoId == song.setVideoId && it.setVideoId !in usedSetIds }
+                }
+                val rowId = row?.setVideoId
+                if (rowId != null) {
+                    usedSetIds.add(rowId)
+                    pairs.add(rowId to song.videoId)
+                }
+            }
+            if (pairs.isEmpty() || !canWrite()) {
+                onResult(0, songs.size)
+                return@launch
+            }
+            val removed = YtMusicRepository.removeFromPlaylist(cleanId, pairs, canWrite)
+            if (removed.isFailure || !canWrite()) {
+                onResult(0, songs.size)
+                return@launch
+            }
+            libraryStale = true
+            val removedIds = pairs.map { it.first }.toSet()
+            pendingPlaylistAdditions[cleanId]?.let { pending ->
+                pendingPlaylistAdditions[cleanId] = pending.filterNot { it.setVideoId in removedIds }
+            }
+            val remainingTracks = tracks.filterNot { it.setVideoId in removedIds }
+            for ((_, videoId) in pairs) {
+                val other = remainingTracks.firstOrNull { it.videoId == videoId }
+                if (other == null) pickerMembership.removed(writeProfile, videoId, cleanId)
+                else pickerMembership.added(writeProfile, videoId, cleanId, other.setVideoId)
+                for (id in setOf(cleanId, browseId, "VL$cleanId")) {
+                    if (other == null) PlaylistMembershipCache.remove(id, videoId)
+                    else PlaylistMembershipCache.add(id, videoId, other.setVideoId)
+                }
+            }
+            _detailStack.update { pages ->
+                pages.map { page ->
+                    val pageSongs = (page.songs as? UiState.Success)?.data
+                    if (page.browseId != browseId || pageSongs == null) return@map page
+                    val nextSongs = pageSongs.toMutableList()
+                    for ((rowId, videoId) in pairs) {
+                        val idx = nextSongs.indexOfFirst { it.setVideoId == rowId }
+                            .takeIf { it >= 0 }
+                            ?: nextSongs.indexOfFirst { it.videoId == videoId }
+                        if (idx >= 0) nextSongs.removeAt(idx)
+                    }
+                    page.copy(songs = UiState.Success(nextSongs))
+                }
+            }
+            onResult(pairs.size, songs.size)
         }
     }
 
@@ -1986,6 +2254,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * own page or its card, so there is always something on screen still
      * showing the old name.
      */
+    fun renameLocalPlaylist(browseId: String, title: String) {
+        val name = title.trim()
+        if (name.isBlank()) return
+        val local = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId) ?: return
+        if (name == local.title) return
+        com.music.bitchord.data.spotify.LocalPlaylistStore.renamePlaylist(local.id, name)
+        _detailStack.update { pages ->
+            pages.map { page ->
+                if (page.browseId == local.browseId || page.browseId == browseId) {
+                    page.copy(title = name)
+                } else page
+            }
+        }
+        PlaylistMembershipCache.setPlaylistTitles(
+            com.music.bitchord.data.spotify.LocalPlaylistStore.playlists.value.map { lp ->
+                UserPlaylist(playlistId = lp.browseId, title = lp.title, subtitle = "", thumbnailUrl = null)
+            } + _playlists.value,
+        )
+    }
+
     fun renamePlaylist(playlist: UserPlaylist, title: String) {
         if (!requireSignIn()) return
         val name = title.trim()
@@ -2006,6 +2294,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * see [YtMusicRepository.playlistEntries] for why not the open page's list.
      */
     fun loadPlaylistEntries(playlist: UserPlaylist, onResult: (Result<List<Song>>) -> Unit) {
+        val local = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(playlist.playlistId)
+        if (local != null) {
+            onResult(Result.success(local.songs))
+            return
+        }
         if (!requireSignIn()) return onResult(Result.failure(IllegalStateException("signed out")))
         viewModelScope.launch {
             onResult(YtMusicRepository.playlistEntries(playlist.browseId))
@@ -2024,6 +2317,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         reordered: List<Song>,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(playlist.playlistId) != null) {
+            val saved = com.music.bitchord.data.spotify.LocalPlaylistStore.reorderSongs(playlist.playlistId, reordered)
+            if (saved) {
+                _detailStack.value = _detailStack.value.map { page ->
+                    if (page.browseId != playlist.browseId || page.songs !is UiState.Success) {
+                        page
+                    } else {
+                        page.copy(songs = UiState.Success(reordered.withArtwork(page.thumbnailUrl)))
+                    }
+                }
+            }
+            onResult(saved)
+            return
+        }
         if (!requireSignIn()) return onResult(false)
         viewModelScope.launch {
             YtMusicRepository.reorderPlaylist(
@@ -2033,6 +2340,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ).fold(
                 onSuccess = {
                     libraryStale = true
+                    com.music.bitchord.data.stats.ActivityStatsStore.recordPlaylistModified(playlist.browseId)
                     _detailStack.value = _detailStack.value.map { page ->
                         if (page.browseId != playlist.browseId || page.songs !is UiState.Success) {
                             page
@@ -2174,7 +2482,89 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startSuggestPipeline()
         startTypeaheadMediaPipeline()
         startLibrarySearchPipeline()
-        loadHome()
+        if (!AppSettings.offlineMode.value) {
+            loadHome()
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            speedDialBaseItems.collect { items ->
+                if (items.isNotEmpty()) {
+                    com.music.bitchord.widget.SpeedDialWidgetSnapshot.updateFromShelfItems(
+                        getApplication(),
+                        items,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            var wasOfflineMode = AppSettings.offlineMode.value
+            AppSettings.offlineMode.collect { offline ->
+                if (offline) {
+                    refreshOfflineHome()
+                } else if (wasOfflineMode) {
+                    if (_homeRaw.value.isEmpty() && _home.value !is UiState.Success) {
+                        loadHome()
+                    } else if (homeStale) {
+                        homeStale = false
+                        refresh(Feed.HOME)
+                    }
+                }
+                wasOfflineMode = offline
+            }
+        }
+        viewModelScope.launch {
+            var wasOfflineSearch = isOfflineNow()
+            merge(AppSettings.offlineMode.drop(1), NetworkMonitor.online.drop(1)).collect {
+                val offlineNow = isOfflineNow()
+                if (offlineNow == wasOfflineSearch) return@collect
+                wasOfflineSearch = offlineNow
+                if (offlineNow) {
+                    _suggestions.value = emptyList()
+                    _typeaheadResults.value = emptyList()
+                    searchSession = null
+                    _searchLoadingMore.value = false
+                    if (_filter.value !in OFFLINE_SEARCH_FILTERS) {
+                        _filter.value = SearchFilter.ALL
+                    }
+                    refreshOfflineSearchIndex()
+                    if (_query.value.isNotBlank()) {
+                        runSearch()
+                    } else {
+                        _results.value = null
+                        _offlineSongBadges.value = emptyMap()
+                        _offlineBrowseBadges.value = emptyMap()
+                    }
+                } else {
+                    _offlineSongBadges.value = emptyMap()
+                    _offlineBrowseBadges.value = emptyMap()
+                    if (_query.value.isNotBlank() && (_results.value != null || searchSubmitted)) {
+                        runSearch()
+                    }
+                }
+            }
+        }
+        @OptIn(FlowPreview::class)
+        viewModelScope.launch {
+            merge(
+                Downloads.saved.drop(1),
+                Downloads.collections.drop(1),
+                AppSettings.localMusicUseAllFolders.drop(1),
+                AppSettings.localMusicSelectedFolders.drop(1),
+                AppSettings.localMusicCustomSafUris.drop(1),
+                AppSettings.filterNonMusicAudio.drop(1),
+            )
+                .debounce(150)
+                .collectLatest {
+                    onDeviceEntriesLoaded = false
+                    if (AppSettings.offlineMode.value ||
+                        _detailStack.value.any { page -> isOnDeviceHubRoute(page.browseId) }
+                    ) {
+                        refreshOfflineHome()
+                    }
+                    if (isOfflineNow() && _query.value.isNotBlank()) {
+                        runSearch()
+                    }
+                }
+        }
         val isSaverProfile = com.music.bitchord.data.settings.AppSettings.performancePolicy.value.resolvedTier ==
             com.music.bitchord.data.settings.PerformanceTier.SAVER
         // Defer secondary off-screen tabs slightly so startup composition and first frame render
@@ -2196,8 +2586,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             PlaybackTracker.registeredPlays.drop(1).collect { homeStale = true }
         }
         viewModelScope.launch {
-            combine(AppSettings.localMusicFolderUri, AppSettings.filterNonMusicAudio) { folder, filter ->
-                folder to filter
+            combine(
+                AppSettings.localMusicUseAllFolders,
+                AppSettings.localMusicSelectedFolders,
+                AppSettings.localMusicCustomSafUris,
+                AppSettings.filterNonMusicAudio,
+            ) { useAll, selected, customSaf, filter ->
+                listOf(useAll, selected, customSaf, filter)
             }.drop(1).collect {
                 searchCache.snapshot().keys.filter { it.startsWith("${SearchSource.LOCAL.name}:") }
                     .forEach(searchCache::remove)
@@ -2205,16 +2600,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     runSearch()
                 }
                 if (librarySongsJob != null) loadLibrarySongs()
-                if (_detailStack.value.any { page -> page.browseId == "local:all" }) {
-                    reloadLocalDetail("local:all")
+                for (id in listOf(ON_DEVICE_BROWSE_ID, "local:all", "local:downloads")) {
+                    if (_detailStack.value.any { page -> page.browseId == id }) {
+                        reloadLocalDetail(id)
+                    }
                 }
             }
         }
         viewModelScope.launch {
             // Emptied from Settings while the folder sits open underneath.
             AudioCache.contentsChanged.drop(1).collect {
+                cachedSongsLoaded = false
                 if (_detailStack.value.any { page -> page.browseId == CACHE_FOLDER_BROWSE_ID }) {
                     reloadLocalDetail(CACHE_FOLDER_BROWSE_ID)
+                }
+                if (isOfflineNow() && _query.value.isNotBlank()) {
+                    runSearch()
                 }
             }
         }
@@ -2238,7 +2639,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             AppSettings.homeShelfOrder.drop(1).collect {
                 publishHome()
-                prefetchPrioritizedHomeShelves(listenerKey(), homeLoadGeneration.get())
+                if (!AppSettings.offlineMode.value) {
+                    prefetchPrioritizedHomeShelves(listenerKey(), homeLoadGeneration.get())
+                }
             }
         }
         viewModelScope.launch {
@@ -2299,10 +2702,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Call when the home tab becomes visible. */
     fun onHomeShown() {
+        if (AppSettings.offlineMode.value) {
+            refreshOfflineHome()
+            return
+        }
         if (!homeStale) return
         homeStale = false
         // A first load already in flight will pick the new play up by itself.
         if (_home.value is UiState.Success) refresh(Feed.HOME)
+    }
+
+    /** Refreshes the on-device track snapshot backing Dedicated Offline Home. */
+    fun refreshOfflineHome() {
+        val context = getApplication<Application>()
+        _hasStoragePermission.value = LocalMediaRepository.hasStoragePermission(context)
+        offlineHomeRefreshJob?.cancel()
+        offlineHomeRefreshJob = viewModelScope.launch {
+            loadOnDeviceEntries(context)
+        }
     }
 
     private fun loadAccount() {
@@ -2353,13 +2770,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * experience than the stale content it replaces.
      */
     fun refresh(feed: Feed) {
+        if (feed == Feed.HOME && AppSettings.offlineMode.value) {
+            refreshOfflineHome()
+            return
+        }
         if (feed in _refreshing.value) return
         if (feed == Feed.LIBRARY && !_signedIn.value) return
         val identity = listenerKey()
         _refreshing.value = _refreshing.value + feed
         viewModelScope.launch {
             when (feed) {
-                Feed.HOME -> refreshHome(identity)
+                Feed.HOME -> {
+                    refreshHome(identity)
+                    val activeMood = _selectedHomeMood.value
+                    if (activeMood != HomeMood.ALL) {
+                        selectHomeMood(activeMood, forceRefresh = true)
+                    }
+                }
                 Feed.EXPLORE -> coroutineScope {
                     val exploreJob = async { fetchExplore() }
                     val liveJob = async { fetchLiveStations(force = true) }
@@ -2648,14 +3075,103 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    /**
+     * Switches Home in-place to the selected [HomeMood] feed. Fetches YT Music
+     * mood shelves when available, caches per account & mood, and falls back to
+     * mood-filtered Home shelves if the remote feed is sparse or unreachable.
+     */
+    fun selectHomeMood(mood: HomeMood, forceRefresh: Boolean = false) {
+        if (mood == HomeMood.ALL) {
+            homeMoodFeedJob?.cancel()
+            homeMoodFeedJob = null
+            _selectedHomeMood.value = HomeMood.ALL
+            _moodHomeFeed.value = null
+            return
+        }
+        if (AppSettings.offlineMode.value) return
+
+        val identity = listenerKey()
+        val cacheKey = identity to mood
+        _selectedHomeMood.value = mood
+
+        if (!forceRefresh) {
+            homeMoodFeedCache[cacheKey]?.let { cached ->
+                homeMoodFeedJob?.cancel()
+                homeMoodFeedJob = null
+                _moodHomeFeed.value = UiState.Success(cached)
+                return
+            }
+        }
+
+        homeMoodFeedJob?.cancel()
+        _moodHomeFeed.value = UiState.Loading
+        homeMoodFeedJob = viewModelScope.launch {
+            val resolvedGenre = resolveMoodGenreTarget(mood)
+            val remoteResult = if (resolvedGenre != null) {
+                YtMusicRepository.moodGenreShelves(resolvedGenre.browseId, resolvedGenre.params)
+            } else {
+                null
+            }
+            if (identity != listenerKey() || _selectedHomeMood.value != mood) return@launch
+
+            val remoteShelves = remoteResult?.getOrNull()
+                ?.filter { it.items.isNotEmpty() }
+                ?.distinctBy { it.title.trim().lowercase(Locale.ROOT) }
+                .orEmpty()
+
+            if (remoteShelves.isNotEmpty()) {
+                homeMoodFeedCache[cacheKey] = remoteShelves
+                _moodHomeFeed.value = UiState.Success(remoteShelves)
+            } else {
+                val fallback = mood.filterShelves(_homeRaw.value).filter { it.items.isNotEmpty() }
+                _moodHomeFeed.value = UiState.Success(fallback)
+            }
+        }
+    }
+
+    private suspend fun resolveMoodGenreTarget(mood: HomeMood): MoodGenre? {
+        val existingSections = (_explore.value as? UiState.Success)?.data
+        val sections = existingSections ?: if (mood.ytMusicParams == null) {
+            YtMusicRepository.moodAndGenres().getOrNull()?.also { fetched ->
+                if (fetched.isNotEmpty() && _explore.value !is UiState.Success) {
+                    _explore.value = UiState.Success(fetched)
+                }
+            }
+        } else {
+            null
+        }
+        val allItems = sections.orEmpty().flatMap(MoodGenreSection::items)
+        val exactMatch = allItems.firstOrNull { item ->
+            item.title.equals(mood.label, ignoreCase = true)
+        }
+        val keywordMatch = exactMatch ?: allItems.firstOrNull { item ->
+            val lower = item.title.lowercase(Locale.ROOT)
+            mood.keywords.any { kw -> lower.contains(kw) }
+        }
+        return keywordMatch ?: mood.ytMusicParams?.let { params ->
+            MoodGenre(
+                title = mood.label,
+                browseId = "FEmusic_moods_and_genres_category",
+                params = params,
+            )
+        }
+    }
+
     /** Tapping a tab should leave any pushed page behind. */
     fun clearDetail() {
         if (_detailStack.value.isNotEmpty()) _detailStack.value = emptyList()
     }
 
+    /** Restores a previously saved detail stack (e.g. when returning to the Library tab). */
+    fun restoreDetailStack(pages: List<DetailPage>) {
+        _detailStack.value = pages
+    }
+
     fun loadHome() {
+        if (AppSettings.offlineMode.value) return
         val identity = listenerKey()
         val generation = homeLoadGeneration.incrementAndGet()
+        val betterYtAlgo = AppSettings.betterYtAlgoEnabled.value
         _homeRaw.value = emptyList()
         _homeShelfTitles.value = emptyList()
         _home.value = UiState.Loading
@@ -2663,11 +3179,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         homeSeenTitles.clear()
         mergedHomeLiveIds.clear()
         _homeLoadingMore.value = false
-        _homeRecentlyPlayedLoading.value = _signedIn.value
-        // The core feed plus one browse per supplement. Recently played is left
-        // out: it has its own skeleton at the head of the page rather than the
-        // one at the tail.
-        _homePendingShelves.value = 1 + YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size
+        _homeRecentlyPlayedLoading.value = if (betterYtAlgo) false else _signedIn.value
+        // The core feed plus one browse per supplement (or just core FEmusic_home in BetterYTAlgo mode).
+        _homePendingShelves.value = if (betterYtAlgo) 1 else (1 + YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size)
         viewModelScope.launch {
             launch {
                 try {
@@ -2675,20 +3189,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         .onSuccess { feed ->
                             if (!isCurrentHomeLoad(identity, generation)) return@onSuccess
                             homeContinuation = feed.continuation
-                            val topPicksItems = feed.shelves.flatMap { it.items }
-                                .distinctBy { it.videoId ?: it.browseId ?: it.title }
-                                .take(6)
-                            val synthesizedTopPicks = if (topPicksItems.isNotEmpty()) {
-                                HomeShelf(
-                                    title = "Top Picks for You",
-                                    subtitle = "",
-                                    items = topPicksItems,
-                                )
-                            } else null
-                            val shelvesToPublish = if (synthesizedTopPicks != null) {
-                                listOf(synthesizedTopPicks) + feed.shelves
-                            } else {
+                            val shelvesToPublish = if (betterYtAlgo) {
                                 feed.shelves
+                            } else {
+                                val topPicksItems = feed.shelves.flatMap { it.items }
+                                    .distinctBy { it.videoId ?: it.browseId ?: it.title }
+                                    .take(6)
+                                val synthesizedTopPicks = if (topPicksItems.isNotEmpty()) {
+                                    HomeShelf(
+                                        title = "Top Picks for You",
+                                        subtitle = "",
+                                        items = topPicksItems,
+                                    )
+                                } else null
+                                if (synthesizedTopPicks != null) {
+                                    listOf(synthesizedTopPicks) + feed.shelves
+                                } else {
+                                    feed.shelves
+                                }
                             }
                             publishHomeShelves(shelvesToPublish)
                             prefetchPrioritizedHomeShelves(identity, generation)
@@ -2703,41 +3221,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     homeShelfRequestSettled(identity, generation)
                 }
             }
-            launch {
-                YtMusicRepository.homeQuickPicksShelf()
-                    .onSuccess { shelf ->
-                        if (isCurrentHomeLoad(identity, generation)) {
-                            _homeRecentlyPlayedLoading.value = false
-                            shelf?.let { publishHomeShelves(listOf(it), prepend = true) }
+            if (!betterYtAlgo) {
+                launch {
+                    YtMusicRepository.homeQuickPicksShelf()
+                        .onSuccess { shelf ->
+                            if (isCurrentHomeLoad(identity, generation)) {
+                                _homeRecentlyPlayedLoading.value = false
+                                shelf?.let { publishHomeShelves(listOf(it), prepend = true) }
+                            }
+                        }
+                        .onFailure {
+                            if (isCurrentHomeLoad(identity, generation)) _homeRecentlyPlayedLoading.value = false
+                        }
+                }
+                // Defer secondary shelves slightly (400ms) so core home and quick picks load
+                // instantly and render the first frame without CPU or network contention.
+                launch {
+                    delay(400)
+                    if (!isCurrentHomeLoad(identity, generation)) return@launch
+                    launch {
+                        YtMusicRepository.homeRemixesShelf().onSuccess { shelf ->
+                            if (isCurrentHomeLoad(identity, generation)) shelf?.let { publishHomeShelves(listOf(it)) }
                         }
                     }
-                    .onFailure {
-                        if (isCurrentHomeLoad(identity, generation)) _homeRecentlyPlayedLoading.value = false
-                    }
-            }
-            // Defer secondary shelves slightly (400ms) so core home and quick picks load
-            // instantly and render the first frame without CPU or network contention.
-            launch {
-                delay(400)
-                if (!isCurrentHomeLoad(identity, generation)) return@launch
-                launch {
-                    YtMusicRepository.homeRemixesShelf().onSuccess { shelf ->
-                        if (isCurrentHomeLoad(identity, generation)) shelf?.let { publishHomeShelves(listOf(it)) }
-                    }
-                }
-                launch {
-                    YtMusicRepository.homeMusicVideosShelf().onSuccess { shelf ->
-                        if (isCurrentHomeLoad(identity, generation)) shelf?.let { publishHomeShelves(listOf(it)) }
-                    }
-                }
-                YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.forEach { browseId ->
                     launch {
-                        try {
-                            YtMusicRepository.homeSupplement(browseId).onSuccess { shelves ->
-                                if (isCurrentHomeLoad(identity, generation)) publishHomeShelves(shelves)
+                        YtMusicRepository.homeMusicVideosShelf().onSuccess { shelf ->
+                            if (isCurrentHomeLoad(identity, generation)) shelf?.let { publishHomeShelves(listOf(it)) }
+                        }
+                    }
+                    YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.forEach { browseId ->
+                        launch {
+                            try {
+                                YtMusicRepository.homeSupplement(browseId).onSuccess { shelves ->
+                                    if (isCurrentHomeLoad(identity, generation)) publishHomeShelves(shelves)
+                                }
+                            } finally {
+                                homeShelfRequestSettled(identity, generation)
                             }
-                        } finally {
-                            homeShelfRequestSettled(identity, generation)
                         }
                     }
                 }
@@ -2825,10 +3345,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Refreshes the core feed without blanking the current Play page first. */
     private suspend fun refreshHome(identity: String?) = coroutineScope {
-        val quickPicks = async { YtMusicRepository.homeQuickPicksShelf() }
-        val remixes = async { YtMusicRepository.homeRemixesShelf().getOrNull() }
-        val videos = async { YtMusicRepository.homeMusicVideosShelf().getOrNull() }
-        val supplements = async {
+        val betterYtAlgo = AppSettings.betterYtAlgoEnabled.value
+        val quickPicks = if (betterYtAlgo) null else async { YtMusicRepository.homeQuickPicksShelf() }
+        val remixes = if (betterYtAlgo) null else async { YtMusicRepository.homeRemixesShelf().getOrNull() }
+        val videos = if (betterYtAlgo) null else async { YtMusicRepository.homeMusicVideosShelf().getOrNull() }
+        val supplements = if (betterYtAlgo) null else async {
             YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.flatMap { browseId ->
                 YtMusicRepository.homeSupplement(browseId).getOrDefault(emptyList())
             }
@@ -2837,17 +3358,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (identity != listenerKey()) return@onSuccess
             homeContinuation = feed.continuation
             homeSeenTitles.clear()
-            val topPicksItems = feed.shelves.flatMap { it.items }
-                .distinctBy { it.videoId ?: it.browseId ?: it.title }
-                .take(6)
-            val synthesizedTopPicks = if (topPicksItems.isNotEmpty()) {
-                HomeShelf(
-                    title = "Top Picks for You",
-                    subtitle = "",
-                    items = topPicksItems,
-                )
-            } else null
-            val baseShelves = (listOfNotNull(synthesizedTopPicks) + feed.shelves + listOfNotNull(remixes.await(), videos.await()) + supplements.await())
+            val baseShelves = if (betterYtAlgo) {
+                feed.shelves
+            } else {
+                val topPicksItems = feed.shelves.flatMap { it.items }
+                    .distinctBy { it.videoId ?: it.browseId ?: it.title }
+                    .take(6)
+                val synthesizedTopPicks = if (topPicksItems.isNotEmpty()) {
+                    HomeShelf(
+                        title = "Top Picks for You",
+                        subtitle = "",
+                        items = topPicksItems,
+                    )
+                } else null
+                listOfNotNull(synthesizedTopPicks) + feed.shelves +
+                    listOfNotNull(remixes?.await(), videos?.await()) +
+                    supplements?.await().orEmpty()
+            }
             val shelves = baseShelves.withoutRepeatsOf(emptyList())
                 .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
             if (shelves.isNotEmpty()) {
@@ -2858,7 +3385,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 refreshMixesDial()
             }
         }
-        quickPicks.await().onSuccess { shelf ->
+        quickPicks?.await()?.onSuccess { shelf ->
             if (identity == listenerKey()) shelf?.let { publishHomeShelves(listOf(it), prepend = true) }
         }
     }
@@ -2920,6 +3447,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * loaded — [homeContinuation] covers all three by construction.
      */
     fun loadMoreHome() {
+        if (AppSettings.offlineMode.value) return
         val token = homeContinuation ?: return
         if (_homeLoadingMore.value || homeContinuationInFlight) return
         val identity = listenerKey()
@@ -3126,12 +3654,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             searchSubmitted = false
             _suggestions.value = emptyList()
             _typeaheadResults.value = emptyList()
+            _offlineSongBadges.value = emptyMap()
+            _offlineBrowseBadges.value = emptyMap()
             _results.value = null
             // The list is about to switch from search results to recent
             // searches (or the empty state) — without this it can keep
             // whatever scroll offset the results list was left at, landing
             // the new, much shorter list somewhere other than the top.
             _searchScrollReset.value += 1
+            return
+        }
+        if (isOfflineNow()) {
+            searchSubmitted = true
+            _suggestions.value = emptyList()
+            _typeaheadResults.value = emptyList()
+            runSearch()
             return
         }
         // Reset the submission gate so typeahead pipelines fire again.
@@ -3145,12 +3682,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         suggestRequests.tryEmit(newValue)
     }
 
+    /** Refreshes the in-memory on-device and cached song snapshots used by Offline Search. */
+    fun refreshOfflineSearchIndex() {
+        val context = getApplication<Application>()
+        _hasStoragePermission.value = LocalMediaRepository.hasStoragePermission(context)
+        viewModelScope.launch {
+            loadOnDeviceEntries(context)
+            cachedSongsSnapshot = runCatching {
+                AudioCache.cachedSongs().map { it.song }
+            }.getOrDefault(emptyList())
+            cachedSongsLoaded = true
+        }
+    }
+
+    private suspend fun ensureOfflineSearchData(context: android.content.Context) {
+        if (!onDeviceEntriesLoaded) {
+            loadOnDeviceEntries(context)
+        }
+        if (!cachedSongsLoaded) {
+            cachedSongsSnapshot = runCatching {
+                AudioCache.cachedSongs().map { it.song }
+            }.getOrDefault(emptyList())
+            cachedSongsLoaded = true
+        }
+    }
+
     @OptIn(FlowPreview::class)
     private fun startLibrarySearchPipeline() = viewModelScope.launch {
         libraryQueryDebounce
             .debounce(350L)
             .collectLatest { query ->
-                if (_searchSource.value != SearchSource.YOUTUBE && query.isNotBlank()) {
+                if ((isOfflineNow() || _searchSource.value != SearchSource.YOUTUBE) && query.isNotBlank()) {
                     runSearch()
                 }
             }
@@ -3182,6 +3744,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
         _searchScrollReset.value += 1
+        if (isOfflineNow()) {
+            if (_filter.value !in OFFLINE_SEARCH_FILTERS) {
+                _filter.value = SearchFilter.ALL
+            }
+            if (_query.value.isNotBlank()) runSearch()
+            return
+        }
         when (source) {
             SearchSource.LOCAL -> {
                 if (_filter.value != SearchFilter.ALL && _filter.value != SearchFilter.SONGS) {
@@ -3215,7 +3784,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         librarySongsJob?.cancel()
         librarySongsJob = viewModelScope.launch {
             val context = getApplication<Application>()
-            val state = if (!LocalMediaRepository.hasStoragePermission(context)) {
+            val state = if (!AppSettings.hasAnyLocalFolderAccess(LocalMediaRepository.hasStoragePermission(context))) {
                 UiState.Error(text(R.string.storage_required_read))
             } else {
                 runCatching { LocalMediaRepository.getLocalMusic(context) }.fold(
@@ -3287,6 +3856,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun startSearchPipeline() = viewModelScope.launch {
         searchRequests
             .collectLatest { request ->
+                if (isOfflineNow()) {
+                    val context = getApplication<Application>()
+                    ensureOfflineSearchData(context)
+                    val hasLocalPermission = AppSettings.hasAnyLocalFolderAccess(
+                        LocalMediaRepository.hasStoragePermission(context),
+                    )
+                    val entries = _onDeviceEntries.value
+                    val downloadedCollections = Downloads.collectionsAmong(entries.map { it.song })
+                    val projected = projectOfflineSearch(
+                        query = request.query,
+                        filter = request.filter,
+                        onDeviceEntries = entries,
+                        hasLocalPermission = hasLocalPermission,
+                        cachedSongs = cachedSongsSnapshot,
+                        completeCachedMediaIds = AudioCache.completeCachedMediaIdsSnapshot(),
+                        downloadedCollections = downloadedCollections,
+                        localPlaylists = com.music.bitchord.data.spotify.LocalPlaylistStore.playlists.value,
+                    )
+                    if (request.requestId != newestRequestId.get()) return@collectLatest
+                    searchSession = null
+                    _searchLoadingMore.value = false
+                    _suggestions.value = emptyList()
+                    _typeaheadResults.value = emptyList()
+                    _offlineSongBadges.value = projected.songBadges
+                    _offlineBrowseBadges.value = projected.browseBadges
+                    _results.value = UiState.Success(projected.rows)
+                    return@collectLatest
+                }
+                _offlineSongBadges.value = emptyMap()
+                _offlineBrowseBadges.value = emptyMap()
                 val key = cacheKey(request.query, request.filter, request.source)
                 val exact = searchCache.get(key)
                 val cached = exact?.rows ?: prefixMatch(request.query, request.filter, request.source)
@@ -3299,7 +3898,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 when (request.source) {
                     SearchSource.LOCAL -> {
                         val context = getApplication<Application>()
-                        if (!LocalMediaRepository.hasStoragePermission(context)) {
+                        if (!AppSettings.hasAnyLocalFolderAccess(LocalMediaRepository.hasStoragePermission(context))) {
                             if (request.requestId != newestRequestId.get()) return@collectLatest
                             _results.value = UiState.Error(text(R.string.storage_required_read))
                             return@collectLatest
@@ -3413,6 +4012,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * continuation was the reason a search sat on a spinner for seconds.
      */
     fun loadMoreSearchResults() {
+        if (isOfflineNow()) return
         val session = searchSession ?: return
         val token = session.continuation ?: return
         if (_searchLoadingMore.value) return
@@ -3462,11 +4062,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         suggestRequests
             .debounce(SUGGEST_DEBOUNCE_MS)
             .collectLatest { input ->
-                if (!stillWanted(input)) return@collectLatest
+                if (isOfflineNow() || !stillWanted(input)) return@collectLatest
                 val fetched = YtMusicRepository.searchSuggestions(input).getOrNull()
                     ?: return@collectLatest
                 // Asked again on the way back; the field is live throughout.
-                if (!stillWanted(input)) return@collectLatest
+                if (isOfflineNow() || !stillWanted(input)) return@collectLatest
                 _suggestions.value = listOf(input) +
                     fetched.filterNot { it.equals(input, ignoreCase = true) }
             }
@@ -3482,6 +4082,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         suggestRequests
             .debounce(TYPEAHEAD_MEDIA_DEBOUNCE_MS)
             .collectLatest { input ->
+                if (isOfflineNow()) {
+                    _typeaheadResults.value = emptyList()
+                    return@collectLatest
+                }
                 if (input.isBlank()) {
                     _typeaheadResults.value = emptyList()
                     return@collectLatest
@@ -3497,7 +4101,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val result = YtMusicRepository.searchTypeahead(input).getOrNull()
                 // If the field moved on, drop the result silently.
-                if (_query.value != input) {
+                if (isOfflineNow() || _query.value != input) {
                     _typeaheadResults.value = emptyList()
                     return@collectLatest
                 }
@@ -3717,6 +4321,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * own audio by default; catalogue matching is only requested manually.
      */
     private fun prefetchTopResult(rows: List<SearchResult>) {
+        if (isOfflineNow()) return
         val song = rows.firstNotNullOfOrNull {
             when (it) {
                 is SearchResult.TopTrack -> it.song
@@ -3935,14 +4540,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var monthlyListenerCount: String? = null
             /** Whether this artist is subscribed to — see [DetailPage.subscription]. */
             var subscription: SubscriptionState? = null
+            val isOffline = AppSettings.offlineMode.value || !NetworkMonitor.online.value
             val localPlaylist = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
             val remote = remoteLibrary(browseId)
+            val downloadedRecordId = Downloads.recordIdOf(browseId)
             // A release downloaded whole and opened by its YouTube id — the
             // Playlists shelf, a search hit — used to wait on the network for
             // tracks already on the device, and showed an error with no
-            // connection at all. Its downloaded copy goes up first; the
-            // online listing replaces it if and when that arrives.
-            val onDevice = if (localPlaylist == null && remote == null && !browseId.startsWith("local:")) {
+            // connection at all. Its downloaded copy goes up first; when
+            // offline it resolves immediately without touching the network, and
+            // when online the online listing replaces it if and when it arrives.
+            val onDevice = if (localPlaylist == null && remote == null && downloadedRecordId == null && !browseId.startsWith("local:")) {
                 downloadedCopyOf(browseId)
             } else {
                 emptyList()
@@ -3952,8 +4560,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (it.browseId == browseId && it.songs is UiState.Loading) it.copy(songs = UiState.Success(onDevice)) else it
                 }
             }
+            val eligibility = resolveOfflineDetailEligibility(
+                browseId = browseId,
+                isOffline = isOffline,
+                hasLocalPlaylist = localPlaylist != null,
+                hasDownloadedRecord = downloadedRecordId != null,
+                hasDownloadedCopy = onDevice.isNotEmpty(),
+            )
             val state = when {
-                localPlaylist != null -> {
+                eligibility == OfflineDetailSource.LOCAL_PLAYLIST && localPlaylist != null -> {
                     name = localPlaylist.title
                     credit = getApplication<Application>().getString(R.string.local_playlist_subtitle, localPlaylist.songs.size)
                     artwork = localPlaylist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
@@ -3961,26 +4576,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     else UiState.Success(localPlaylist.songs)
                 }
                 remote != null -> remoteSongsState(remote)
-                Downloads.recordIdOf(browseId) != null -> {
+                eligibility == OfflineDetailSource.DOWNLOADED_RECORD -> {
+                    val saved = downloadedCollectionFor(browseId)
+                    if (title.isBlank()) name = saved?.title
+                    if (subtitle.isBlank()) credit = saved?.subtitle?.ifBlank { null }
+                    if (thumbnailUrl == null) artwork = saved?.thumbnailUrl
                     val songs = downloadedPlaylist(browseId)
                     if (songs.isEmpty()) UiState.Error(text(R.string.downloaded_playlist_empty))
                     else UiState.Success(songs)
                 }
-                browseId == "local:downloads" -> {
-                    val context = getApplication<Application>()
-                    val songs = Downloads.getDownloadedSongs(context)
-                    if (songs.isEmpty()) UiState.Error("No downloaded tracks")
-                    else UiState.Success(songs)
+                eligibility == OfflineDetailSource.ON_DEVICE_HUB -> {
+                    if (title.isBlank()) {
+                        name = text(R.string.on_device_music)
+                    }
+                    val entries = loadOnDeviceEntries(getApplication<Application>())
+                    UiState.Success(entries.map { it.song })
                 }
-                browseId == CACHE_FOLDER_BROWSE_ID -> cachedSongsState()
-                browseId == "local:all" -> {
-                    val context = getApplication<Application>()
-                    if (!LocalMediaRepository.hasStoragePermission(context)) {
-                        UiState.Error(text(R.string.storage_required_read))
+                eligibility == OfflineDetailSource.CACHE_FOLDER -> cachedSongsState()
+                eligibility == OfflineDetailSource.DOWNLOADED_COPY -> {
+                    val saved = downloadedCollectionFor(browseId)
+                    if (title.isBlank()) name = saved?.title
+                    if (subtitle.isBlank()) credit = saved?.subtitle?.ifBlank { null }
+                    if (thumbnailUrl == null) {
+                        artwork = saved?.thumbnailUrl ?: onDevice.firstNotNullOfOrNull { it.thumbnailUrl }
+                    }
+                    UiState.Success(onDevice)
+                }
+                isOffline -> {
+                    if (hasPreseeded) {
+                        UiState.Success(preseeded)
                     } else {
-                        val songs = LocalMediaRepository.getLocalMusic(context)
-                        if (songs.isEmpty()) UiState.Error(text(R.string.no_local_audio_found))
-                        else UiState.Success(songs)
+                        UiState.Error(
+                            text(
+                                if (AppSettings.offlineMode.value) R.string.offline_mode_active_error
+                                else R.string.offline_detail_unavailable,
+                            ),
+                        )
                     }
                 }
                 resolved == BrowseType.ARTIST -> {
@@ -4125,6 +4756,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * then arrive in order and swap the rows in place, so the page is usable
      * before the last song has been found.
      */
+    /** Opens an [OnDeviceAlbumEntry] cleanly in detail view without issuing any network call. */
+    fun openLocalAlbum(album: OnDeviceAlbumEntry) {
+        if (album.asked) {
+            val collectionId = album.key.removePrefix("asked:")
+            openDetail(
+                browseId = "${com.music.bitchord.download.Downloads.ALBUM_PREFIX}$collectionId",
+                title = album.title,
+                subtitle = album.artist,
+                thumbnailUrl = album.thumbnailUrl,
+                type = BrowseType.ALBUM,
+            )
+            return
+        }
+        val browseId = "${com.music.bitchord.download.Downloads.ALBUM_PREFIX}${album.key}"
+        if (_detailStack.value.lastOrNull()?.browseId == browseId) return
+        _detailStack.value += DetailPage(
+            browseId = browseId,
+            title = album.title,
+            subtitle = album.artist,
+            thumbnailUrl = album.thumbnailUrl ?: album.songs.firstNotNullOfOrNull { it.thumbnailUrl },
+            songs = if (album.songs.isEmpty()) {
+                UiState.Error(text(R.string.no_on_device_music))
+            } else {
+                UiState.Success(album.songs)
+            },
+            type = BrowseType.ALBUM,
+        )
+    }
+
     private fun openSpotifyPage(browseId: String, title: String, subtitle: String, thumbnailUrl: String?) {
         _detailStack.value += DetailPage(
             browseId = browseId,
@@ -4220,8 +4880,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         albumName = album,
     )
 
+    private suspend fun loadOnDeviceEntries(context: android.content.Context): List<OnDeviceSongEntry> {
+        val downloadedSongs = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
+        val hasLocalAccess = AppSettings.hasAnyLocalFolderAccess(
+            LocalMediaRepository.hasStoragePermission(context),
+        )
+        val localSongs = if (hasLocalAccess) {
+            runCatching { LocalMediaRepository.getLocalMusic(context) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        return mergeOnDeviceSongs(downloadedSongs, localSongs).also {
+            _onDeviceEntries.value = it
+            onDeviceEntriesLoaded = true
+        }
+    }
+
+    private fun isOnDeviceHubRoute(browseId: String): Boolean =
+        browseId == ON_DEVICE_BROWSE_ID || browseId == "local:all" || browseId == "local:downloads"
+
     fun reloadLocalDetail(browseId: String) {
-        if (browseId == "local:all") localMusicDetailJob?.cancel()
+        if (isOnDeviceHubRoute(browseId)) localMusicDetailJob?.cancel()
         val job = viewModelScope.launch {
             val context = getApplication<Application>()
             val localPlaylist = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
@@ -4237,21 +4916,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (songs.isEmpty()) UiState.Error(text(R.string.downloaded_playlist_empty))
                     else UiState.Success(songs)
                 }
-                browseId == "local:downloads" -> {
-                    val songs = Downloads.getDownloadedSongs(context)
-                    if (songs.isEmpty()) UiState.Error("No downloaded tracks")
-                    else UiState.Success(songs)
+                isOnDeviceHubRoute(browseId) -> {
+                    UiState.Success(loadOnDeviceEntries(context).map { it.song })
                 }
                 browseId == CACHE_FOLDER_BROWSE_ID -> cachedSongsState()
-                browseId == "local:all" -> {
-                    if (!LocalMediaRepository.hasStoragePermission(context)) {
-                        UiState.Error(text(R.string.storage_required_read))
-                    } else {
-                        val songs = LocalMediaRepository.getLocalMusic(context)
-                        if (songs.isEmpty()) UiState.Error(text(R.string.no_local_audio_found))
-                        else UiState.Success(songs)
-                    }
-                }
                 else -> return@launch
             }
             _detailStack.value = _detailStack.value.map {
@@ -4260,7 +4928,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } else it
             }
         }
-        if (browseId == "local:all") localMusicDetailJob = job
+        if (isOnDeviceHubRoute(browseId)) localMusicDetailJob = job
     }
 
     /**
@@ -4290,6 +4958,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val bare = browseId.removePrefix("VL")
         val id = Downloads.collections.value.keys.firstOrNull { it.removePrefix("VL") == bare } ?: return emptyList()
         return Downloads.getCollectionSongs(getApplication(), id)
+    }
+
+    private fun downloadedCollectionFor(browseId: String): com.music.bitchord.download.SavedCollection? {
+        val stripped = Downloads.recordIdOf(browseId) ?: browseId
+        val bare = stripped.removePrefix("VL")
+        return Downloads.collections.value.entries
+            .firstOrNull { it.key == stripped || it.key == browseId || it.key.removePrefix("VL") == bare }
+            ?.value
     }
 
     /**
@@ -4403,8 +5079,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         viewModelScope.launch {
             val context = getApplication<Application>()
+            val isOffline = AppSettings.offlineMode.value || !NetworkMonitor.online.value
+            val localPlaylist = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
             val remote = remoteLibrary(browseId)
             val result = when {
+                localPlaylist != null -> runCatching {
+                    localPlaylist.songs.ifEmpty { error(text(R.string.spotify_import_empty_playlist)) }
+                }
                 remote != null -> runCatching {
                     remote.songs().ifEmpty { error(text(remote.emptyRes)) }
                 }
@@ -4413,20 +5094,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         error(text(R.string.downloaded_playlist_empty))
                     }
                 }
+                browseId == ON_DEVICE_BROWSE_ID -> runCatching {
+                    loadOnDeviceEntries(context).map { it.song }
+                        .ifEmpty { error(text(R.string.no_on_device_music)) }
+                }
                 browseId == "local:downloads" -> runCatching {
                     Downloads.getDownloadedSongs(context)
-                        .ifEmpty { error("No downloaded tracks") }
+                        .ifEmpty { error(text(R.string.no_downloaded_tracks)) }
                 }
                 browseId == CACHE_FOLDER_BROWSE_ID -> runCatching {
                     AudioCache.cachedSongs().map { it.song }
                         .ifEmpty { error(text(R.string.cached_songs_empty)) }
                 }
                 browseId == "local:all" -> runCatching {
-                    if (!LocalMediaRepository.hasStoragePermission(context)) {
+                    if (!AppSettings.hasAnyLocalFolderAccess(LocalMediaRepository.hasStoragePermission(context))) {
                         error(text(R.string.storage_required_read))
                     }
                     LocalMediaRepository.getLocalMusic(context)
                         .ifEmpty { error(text(R.string.no_local_audio_found)) }
+                }
+                isOffline -> runCatching {
+                    downloadedCopyOf(browseId).ifEmpty {
+                        error(
+                            text(
+                                if (AppSettings.offlineMode.value) R.string.offline_mode_active_error
+                                else R.string.offline_detail_unavailable,
+                            ),
+                        )
+                    }
                 }
                 else -> YtMusicRepository.allSongs(browseId)
             }
@@ -4724,6 +5419,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         radioMixesJob?.cancel()
         radioMixesJob = null
         radioMixesLoadedIdentity = null
+        homeMoodFeedJob?.cancel()
+        homeMoodFeedJob = null
+        _selectedHomeMood.value = HomeMood.ALL
+        _moodHomeFeed.value = null
         _radioMixes.value = UiState.Loading
         _fallbackMoodMixes.value = emptyList()
         if (restoreCached) listenerCache[listenerKey()]?.let { cached ->
@@ -4795,6 +5494,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         radioMixesJob?.cancel()
         radioMixesJob = null
         radioMixesLoadedIdentity = null
+        homeMoodFeedJob?.cancel()
+        homeMoodFeedJob = null
+        _selectedHomeMood.value = HomeMood.ALL
+        _moodHomeFeed.value = null
         _radioMixes.value = UiState.Loading
         _fallbackMoodMixes.value = emptyList()
         loadHome()

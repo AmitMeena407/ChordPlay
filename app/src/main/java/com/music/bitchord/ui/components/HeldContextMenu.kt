@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -105,6 +107,8 @@ fun <T : Any> HeldContextMenu(
     }
     val reduceMotion = appReduceAnimation || systemAnimationsOff
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val menuTouch = rememberElasticMenuTouch(enabled = !reduceMotion)
+    val dragHover = rememberIosMenuDragHover(reduceMotion = reduceMotion)
 
     val progress = remember { Animatable(0f) }
     LaunchedEffect(open) {
@@ -114,9 +118,7 @@ fun <T : Any> HeldContextMenu(
                 if (reduceMotion) {
                     tween(durationMillis = 140, easing = LinearEasing)
                 } else {
-                    // Under-damped on purpose: the small overshoot is the "pop"
-                    // of the item coming off the page.
-                    spring(dampingRatio = 0.72f, stiffness = 420f)
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
                 },
             )
         } else {
@@ -218,16 +220,21 @@ fun <T : Any> HeldContextMenu(
                     )
                 }
             }
-            Column(
+            Box(
                 Modifier
                     // Taps between rows land on the menu, not the scrim under it.
                     .pointerInput(Unit) {}
+                    .observeElasticMenuTouch(menuTouch)
                     .clip(menuShape)
                     .background(plate)
                     .border(0.5.dp, hairline, menuShape)
-                    .padding(vertical = 8.dp),
+                    .iosMenuDragHoverContainer(dragHover),
             ) {
-                actions(menuItem)
+                CompositionLocalProvider(LocalIosMenuDragHover provides dragHover) {
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        actions(menuItem)
+                    }
+                }
             }
         },
     ) { measurables, constraints ->
@@ -325,15 +332,23 @@ fun <T : Any> HeldContextMenu(
                 if (!reduceMotion) {
                     // Grows out of the corner nearest the item, and travels
                     // with it.
+                    val pivotX = if (alignEnd) 1f else 0f
+                    val pivotY = if (menuBelow) 0f else 1f
                     transformOrigin = TransformOrigin(
-                        pivotFractionX = if (alignEnd) 1f else 0f,
-                        pivotFractionY = if (menuBelow) 0f else 1f,
+                        pivotFractionX = pivotX,
+                        pivotFractionY = pivotY,
                     )
                     val scale = lerp(0.55f, 1f, p)
                     scaleX = scale
                     scaleY = scale
                     translationX = lerp(fromDx, 0f, p)
                     translationY = lerp(fromDy, 0f, p)
+                    applyElasticMenuTouch(
+                        state = menuTouch,
+                        pivotX = pivotX,
+                        pivotY = pivotY,
+                        baseScale = scale,
+                    )
                 }
             }
         }

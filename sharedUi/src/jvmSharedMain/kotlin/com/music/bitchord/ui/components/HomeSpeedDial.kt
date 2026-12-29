@@ -140,6 +140,7 @@ import com.music.bitchord.sharedui.resources.your_space_tab_artists
 import com.music.bitchord.sharedui.resources.your_space_tab_mixes
 import com.music.bitchord.sharedui.resources.your_space_tab_space
 import com.music.bitchord.ui.AppUi
+import com.music.bitchord.ui.chromeSurfaceModifier
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.ui.icons.BitChordIcons
@@ -219,14 +220,20 @@ fun SpeedDialSectionHeader(
             modifier = Modifier.height(48.dp),
             contentAlignment = Alignment.Center,
         ) {
+            val headerCapsuleMod = AppUi.hostOrNull?.chromeSurfaceModifier(
+                shape = CircleShape,
+                isContainer = true,
+            )
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .padding(vertical = 5.dp)
-                    .frostedGlassFill(
-                        tint = frostedTrackTint(isDark, glassDensity * 0.72f),
-                        shape = capsuleShape,
-                        dark = isDark,
+                    .then(
+                        headerCapsuleMod ?: Modifier.frostedGlassFill(
+                            tint = frostedTrackTint(isDark, glassDensity * 0.72f),
+                            shape = capsuleShape,
+                            dark = isDark,
+                        ),
                     ),
             )
             Row(

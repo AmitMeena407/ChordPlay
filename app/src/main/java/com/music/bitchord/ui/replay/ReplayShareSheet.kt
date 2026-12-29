@@ -1,6 +1,10 @@
 package com.music.bitchord.ui.replay
 
 import com.music.bitchord.R
+import com.music.bitchord.data.settings.SurfaceStyle
+import com.music.bitchord.ui.components.liquidGlass
+import com.music.bitchord.ui.components.rememberEffectiveSurfaceStyle
+import com.music.bitchord.ui.components.solidSurface
 
 import android.content.ContentValues
 import android.content.Context
@@ -13,6 +17,7 @@ import android.provider.MediaStore
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -217,21 +224,77 @@ internal fun ShareAction(
     saved: Boolean = false,
     /** What it says once [saved]; falls back to [label] when null. */
     savedLabel: String? = null,
+    plainFill: Color? = null,
+    busy: Boolean = false,
+    busyLabel: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val effectiveStyle = rememberEffectiveSurfaceStyle()
+    val buttonShape = RoundedCornerShape(14.dp)
     val background = when {
         accent -> MaterialTheme.colorScheme.primary
+        plainFill != null -> plainFill
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val foreground = when {
         accent -> MaterialTheme.colorScheme.onPrimary
+        plainFill != null -> Color.White
         else -> MaterialTheme.colorScheme.onSurface
+    }
+    val surfaceModifier = when {
+        accent -> Modifier
+            .clip(buttonShape)
+            .background(background.copy(alpha = if (enabled) 1f else 0.4f))
+            .then(
+                if (effectiveStyle.isLiquidLike) {
+                    Modifier.border(
+                        width = 0.9.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (enabled) 0.30f else 0.12f),
+                                Color.White.copy(alpha = 0.04f),
+                            ),
+                        ),
+                        shape = buttonShape,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+        effectiveStyle == SurfaceStyle.SOLID -> Modifier
+            .solidSurface(
+                shape = buttonShape,
+                color = if (plainFill != null) {
+                    Color(0xFF262628).copy(alpha = if (enabled) 1f else 0.45f)
+                } else {
+                    background.copy(alpha = if (enabled) 1f else 0.4f)
+                },
+            )
+        effectiveStyle.isLiquidLike -> Modifier
+            .liquidGlass(shape = buttonShape)
+            .background(
+                Color.White.copy(alpha = if (enabled) 0.06f else 0.02f),
+                buttonShape,
+            )
+        else -> Modifier
+            .clip(buttonShape)
+            .background(
+                if (plainFill != null) {
+                    background.copy(alpha = background.alpha * if (enabled) 1f else 0.4f)
+                } else {
+                    background.copy(alpha = if (enabled) 1f else 0.4f)
+                },
+            )
+            .border(
+                width = 0.75.dp,
+                color = Color.White.copy(alpha = if (enabled) 0.14f else 0.06f),
+                shape = buttonShape,
+            )
     }
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(background.copy(alpha = if (enabled) 1f else 0.4f))
+            .then(surfaceModifier)
             .clickable(enabled = enabled, onClick = onClick)
             // The sides carried nothing but the label's own advance, so the
             // words sat against the pill's edges; the vertical rhythm is the
@@ -240,23 +303,37 @@ internal fun ShareAction(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // The icon and the word crossfade rather than swap on a frame, so the
-        // change reads as the button settling into its new state instead of
-        // flickering between two unrelated ones.
-        Crossfade(targetState = saved, label = "shareAction") { isSaved ->
+        val state = when {
+            busy -> ShareActionState.BUSY
+            saved -> ShareActionState.SAVED
+            else -> ShareActionState.IDLE
+        }
+        Crossfade(targetState = state, label = "shareAction") { now ->
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = if (isSaved) Icons.Rounded.Check else icon,
-                    contentDescription = null,
-                    tint = foreground,
-                    modifier = Modifier.size(19.dp),
-                )
+                if (now == ShareActionState.BUSY) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(17.dp),
+                        strokeWidth = 2.dp,
+                        color = foreground,
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (now == ShareActionState.SAVED) Icons.Rounded.Check else icon,
+                        contentDescription = null,
+                        tint = foreground,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = if (isSaved) (savedLabel ?: label) else label,
+                    text = when (now) {
+                        ShareActionState.BUSY -> busyLabel ?: label
+                        ShareActionState.SAVED -> savedLabel ?: label
+                        ShareActionState.IDLE -> label
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.W700,
                     color = foreground,
@@ -268,9 +345,14 @@ internal fun ShareAction(
     }
 }
 
-internal fun sendIntent(uri: Uri) = Intent(Intent.ACTION_SEND)
+private enum class ShareActionState { IDLE, BUSY, SAVED }
+
+internal fun sendIntent(uri: Uri, text: String? = null) = Intent(Intent.ACTION_SEND)
     .setType(MIME)
     .putExtra(Intent.EXTRA_STREAM, uri)
+    .apply {
+        if (!text.isNullOrBlank()) putExtra(Intent.EXTRA_TEXT, text)
+    }
     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
 /**

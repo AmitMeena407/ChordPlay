@@ -29,6 +29,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -66,7 +67,8 @@ internal fun NavPage.label(): String = stringResource(
 
 /**
  * Dialog holding a [ReorderableToggleList] for ordering and toggling a short
- * list of items (such as Navigation bar tabs). Changes commit immediately.
+ * list of items (such as Navigation bar tabs). Changes are buffered locally
+ * and committed once when the dialog closes.
  */
 @Composable
 internal fun <T : Any> ReorderDialog(
@@ -78,7 +80,30 @@ internal fun <T : Any> ReorderDialog(
     onDismiss: () -> Unit,
     canDisable: (List<OrderedToggle<T>>, T) -> Boolean = { _, _ -> true },
 ) {
-    GlassAlert(title = title, onDismiss = onDismiss) {
+    val initialItems = remember { items }
+    var draftItems by remember { mutableStateOf(initialItems) }
+    val committed = remember { booleanArrayOf(false) }
+    val currentOnChange by rememberUpdatedState(onChange)
+
+    fun commitOnce() {
+        if (committed[0]) return
+        committed[0] = true
+        if (draftItems != initialItems) {
+            currentOnChange(draftItems)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { commitOnce() }
+    }
+
+    GlassAlert(
+        title = title,
+        onDismiss = {
+            commitOnce()
+            onDismiss()
+        },
+    ) {
         if (note != null) {
             Text(
                 text = note,
@@ -87,7 +112,12 @@ internal fun <T : Any> ReorderDialog(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
-        ReorderableToggleList(items, label, onChange, canDisable)
+        ReorderableToggleList(
+            items = draftItems,
+            label = label,
+            onChange = { updated -> draftItems = updated },
+            canDisable = canDisable,
+        )
     }
 }
 
@@ -97,6 +127,8 @@ internal fun <T : Any> ReorderableToggleList(
     label: @Composable (T) -> String,
     onChange: (List<OrderedToggle<T>>) -> Unit,
     canDisable: (List<OrderedToggle<T>>, T) -> Boolean = { _, _ -> true },
+    scrollable: Boolean = true,
+    onDraggingChange: (Boolean) -> Unit = {},
 ) {
     var working by remember(items) { mutableStateOf(items) }
     var dragging by remember { mutableStateOf<T?>(null) }
@@ -104,13 +136,22 @@ internal fun <T : Any> ReorderableToggleList(
     val rowHeightPx = with(LocalDensity.current) { REORDER_ROW_HEIGHT.toPx() }
     val haptics = LocalHapticFeedback.current
     val currentOnChange by rememberUpdatedState(onChange)
+    val currentOnDraggingChange by rememberUpdatedState(onDraggingChange)
 
-    Column(
+    DisposableEffect(Unit) {
+        onDispose { currentOnDraggingChange(false) }
+    }
+
+    val listModifier = if (scrollable) {
         Modifier
             .fillMaxWidth()
             .heightIn(max = 380.dp)
-            .verticalScroll(rememberScrollState()),
-    ) {
+            .verticalScroll(rememberScrollState())
+    } else {
+        Modifier.fillMaxWidth()
+    }
+
+    Column(listModifier) {
         working.forEach { entry ->
             key(entry.item) {
                 val isDragging = dragging == entry.item
@@ -139,6 +180,7 @@ internal fun <T : Any> ReorderableToggleList(
                                     onDragStart = {
                                         dragging = entry.item
                                         dragOffset = 0f
+                                        currentOnDraggingChange(true)
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     },
                                     onDrag = { change, amount ->
@@ -160,11 +202,13 @@ internal fun <T : Any> ReorderableToggleList(
                                     onDragEnd = {
                                         dragging = null
                                         dragOffset = 0f
+                                        currentOnDraggingChange(false)
                                         currentOnChange(working)
                                     },
                                     onDragCancel = {
                                         dragging = null
                                         dragOffset = 0f
+                                        currentOnDraggingChange(false)
                                         currentOnChange(working)
                                     },
                                 )

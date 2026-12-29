@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.bitchord.data.settings.ProgressBarStyle
 import com.music.bitchord.sharedui.resources.Res
 import com.music.bitchord.sharedui.resources.align_center
 import com.music.bitchord.sharedui.resources.align_left
@@ -117,6 +118,7 @@ import com.music.bitchord.sharedui.resources.text_alignment
 import com.music.bitchord.sharedui.resources.text_size
 import com.music.bitchord.sharedui.resources.upload_custom_font
 import com.music.bitchord.ui.components.PillSegmentedControl
+import com.music.bitchord.ui.components.elasticMenuTouch
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.ui.utils.containSheetGestures
@@ -334,6 +336,7 @@ internal fun LyricsStyleSheet(
                         scaleY = s
                     }
                 }
+                .elasticMenuTouch(enabled = !reduceAnimation && !isDraggingAnySlider)
                 .then(
                     if (isDraggingAnySlider) {
                         Modifier
@@ -986,6 +989,7 @@ private fun LyricsSliderBlock(
                 active = isDragging,
                 activeColor = activeTrackColor,
                 inactiveColor = Color.White.copy(alpha = 0.22f),
+                styleOverride = ProgressBarStyle.PLAIN,
                 modifier = Modifier.weight(1f),
             )
             StepCircleButton(

@@ -13,13 +13,27 @@ package com.music.bitchord.ui.screens.settings.sections
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.music.bitchord.data.settings.AppIconVariant
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -101,8 +115,12 @@ fun SupportSection(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     var searchQuery by remember(initialSearchQuery) { mutableStateOf(initialSearchQuery) }
     var showCommunityDialog by remember { mutableStateOf(false) }
+    val appIcon by AppSettings.appIcon.collectAsStateWithLifecycle()
+    val enaIconsUnlocked by AppSettings.enaIconsUnlocked.collectAsStateWithLifecycle()
+    var legendTapCount by remember { mutableStateOf(0) }
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val disableInfiniteLoops by AppSettings.disableInfiniteLoops.collectAsStateWithLifecycle()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -167,10 +185,16 @@ fun SupportSection(
             stringResource(R.string.extra_section),
             "welcome", "setup", "onboarding", "pass", "wizard", "replay",
         )
+        val showAppIcon = matchesSearch(
+            searchQuery,
+            "app icon", "icon", "launcher", "classic glass", "liquid metal", "doomsday",
+            "vinyl", "gold", "verdant", "leaf", "green", "thunder", "yellow", "anime",
+            "neon", "wave", "midnight", "oled", "custom icon",
+        )
 
         val showHeroCard = searchQuery.isBlank() || showDevProfile || showReddit || showGithub
         val anyExtraMatch = showMessage || showReplaySetup
-        val anySupportMatch = showHeroCard || anyExtraMatch
+        val anySupportMatch = showHeroCard || anyExtraMatch || showAppIcon
 
         // Joined Hero Card: Shivanshu Yadav + Quote + 3 compact square tiles (Reddit, ChordPlay Repo, Dev Profile)
         if (showHeroCard) {
@@ -187,7 +211,19 @@ fun SupportSection(
                     }
                 },
                 onQuoteTap = {
-                    Toast.makeText(context, "Shows dedication, but he needs luck really! 🚀", Toast.LENGTH_SHORT).show()
+                    if (!enaIconsUnlocked) {
+                        legendTapCount += 1
+                        if (legendTapCount >= 3) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            AppSettings.setEnaIconsUnlocked(true)
+                            Toast.makeText(context, "🌹 Liliana Icons unlocked!", Toast.LENGTH_SHORT).show()
+                        } else {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            Toast.makeText(context, "Shows dedication, but he needs luck really! 🚀", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        Toast.makeText(context, "Shows dedication, but he needs luck really! 🚀", Toast.LENGTH_SHORT).show()
+                    }
                 },
                 onRedditClick = {
                     runCatching {
@@ -209,64 +245,77 @@ fun SupportSection(
 
         if (searchQuery.isNotBlank() && !anySupportMatch) {
             SettingsSearchEmpty(query = searchQuery)
-        } else if (anyExtraMatch) {
-            // Extra section: ChordPlay Message and Replay Welcome Setup
-            SettingsGroup(
-                header = stringResource(R.string.extra_section),
-                footer = null,
-            ) {
-                var hasPreceding = false
+        } else {
+            if (showAppIcon) {
+                AppIconPickerCard(
+                    selectedIcon = appIcon,
+                    enaIconsUnlocked = enaIconsUnlocked,
+                    onSelectIcon = { variant ->
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        AppSettings.setAppIcon(variant)
+                    },
+                )
+            }
 
-                if (showMessage) {
-                    SettingsRow(
-                        leading = {
-                            Image(
-                                painter = painterResource(R.drawable.ic_chordplay_squircle),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp)),
-                            )
-                        },
-                        title = stringResource(R.string.community_hub),
-                        subtitle = stringResource(R.string.community_hub_subtitle),
-                        trailing = {
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        },
-                        onClick = { showCommunityDialog = true },
-                    )
-                    hasPreceding = true
-                }
+            if (anyExtraMatch) {
+                // Extra section: ChordPlay Message and Replay Welcome Setup
+                SettingsGroup(
+                    header = stringResource(R.string.extra_section),
+                    footer = null,
+                ) {
+                    var hasPreceding = false
 
-                if (showReplaySetup) {
-                    if (hasPreceding) RowDivider()
-                    SettingsRow(
-                        leading = {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                                    .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
+                    if (showMessage) {
+                        SettingsRow(
+                            leading = {
+                                Image(
+                                    painter = painterResource(R.drawable.ic_chordplay_squircle),
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(19.dp),
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
                                 )
-                            }
-                        },
-                        title = stringResource(R.string.replay_welcome_setup),
-                        subtitle = stringResource(R.string.replay_welcome_setup_subtitle),
-                        onClick = { OnboardingState.requestReplay() },
-                    )
+                            },
+                            title = stringResource(R.string.community_hub),
+                            subtitle = stringResource(R.string.community_hub_subtitle),
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            onClick = { showCommunityDialog = true },
+                        )
+                        hasPreceding = true
+                    }
+
+                    if (showReplaySetup) {
+                        if (hasPreceding) RowDivider()
+                        SettingsRow(
+                            leading = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                        .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            },
+                            title = stringResource(R.string.replay_welcome_setup),
+                            subtitle = stringResource(R.string.replay_welcome_setup_subtitle),
+                            onClick = { OnboardingState.requestReplay() },
+                        )
+                    }
                 }
             }
         }
@@ -714,5 +763,279 @@ private fun FloatingMusicNote(
             this.alpha = alpha
         },
     )
+}
+
+private fun AppIconVariant.previewRes(): Int = when (this) {
+    AppIconVariant.DEFAULT -> R.drawable.ic_app_icon_preview_default
+    AppIconVariant.LIQUID_METAL -> R.drawable.ic_app_icon_preview_liquid_metal
+    AppIconVariant.DOOMSDAY -> R.drawable.ic_app_icon_preview_doomsday
+    AppIconVariant.VINYL_GOLD -> R.drawable.ic_app_icon_preview_vinyl_gold
+    AppIconVariant.VERDANT_LEAF -> R.drawable.ic_app_icon_preview_verdant_leaf
+    AppIconVariant.THUNDER_GOLD -> R.drawable.ic_app_icon_preview_thunder_gold
+    AppIconVariant.NEON_WAVE -> R.drawable.ic_app_icon_preview_neon_wave
+    AppIconVariant.MIDNIGHT_OLED -> R.drawable.ic_app_icon_preview_midnight_oled
+    AppIconVariant.WINTER -> R.drawable.ic_app_icon_preview_default
+    AppIconVariant.ROSE_CRIMSON -> R.drawable.ic_app_icon_preview_rose_crimson
+    AppIconVariant.ROSE_SUNSET -> R.drawable.ic_app_icon_preview_rose_sunset
+    AppIconVariant.ROSE_IVORY -> R.drawable.ic_app_icon_preview_rose_ivory
+    AppIconVariant.ROSE_MARIGOLD -> R.drawable.ic_app_icon_preview_rose_marigold
+    AppIconVariant.ROSE_CORAL -> R.drawable.ic_app_icon_preview_rose_coral
+    AppIconVariant.ROSE_BLUSH -> R.drawable.ic_app_icon_preview_rose_blush
+}
+
+/**
+ * App Icon customization card inside Settings -> Support & Community.
+ * Wrapped in [SettingsGroup] so it automatically adapts to the active
+ * SurfaceStyle (Wave Glass, Liquid Glass, Frost, Solid, OG ChordPlay).
+ */
+@Composable
+private fun AppIconPickerCard(
+    selectedIcon: AppIconVariant,
+    enaIconsUnlocked: Boolean,
+    onSelectIcon: (AppIconVariant) -> Unit,
+) {
+    val pickerIcons = remember {
+        listOf(
+            AppIconVariant.DEFAULT,
+            AppIconVariant.LIQUID_METAL,
+            AppIconVariant.DOOMSDAY,
+            AppIconVariant.VINYL_GOLD,
+            AppIconVariant.VERDANT_LEAF,
+            AppIconVariant.THUNDER_GOLD,
+            AppIconVariant.NEON_WAVE,
+            AppIconVariant.MIDNIGHT_OLED,
+        )
+    }
+    val enaIcons = remember {
+        listOf(
+            AppIconVariant.ROSE_CRIMSON,
+            AppIconVariant.ROSE_SUNSET,
+            AppIconVariant.ROSE_IVORY,
+            AppIconVariant.ROSE_MARIGOLD,
+            AppIconVariant.ROSE_CORAL,
+            AppIconVariant.ROSE_BLUSH,
+        )
+    }
+
+    SettingsGroup(
+        header = "App Icon",
+        footer = null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .border(
+                        width = 1.5.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(18.dp),
+                    ),
+            ) {
+                Image(
+                    painter = painterResource(id = selectedIcon.previewRes()),
+                    contentDescription = selectedIcon.label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Text(
+                text = "App Icon",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+
+            Spacer(Modifier.height(2.dp))
+
+            Text(
+                text = "${selectedIcon.label} • ${selectedIcon.subtitle}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = "Choose how ChordPlay appears on your home screen",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            AppIconRow(
+                icons = pickerIcons,
+                selectedIcon = selectedIcon,
+                onSelectIcon = onSelectIcon,
+            )
+
+            AnimatedVisibility(
+                visible = enaIconsUnlocked,
+                enter = fadeIn() + expandVertically(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessLow,
+                    ),
+                ),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Spacer(Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .height(0.75.dp)
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "Liliana Icons",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Balcony Garden Rose Collection",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    AppIconRow(
+                        icons = enaIcons,
+                        selectedIcon = selectedIcon,
+                        onSelectIcon = onSelectIcon,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppIconRow(
+    icons: List<AppIconVariant>,
+    selectedIcon: AppIconVariant,
+    onSelectIcon: (AppIconVariant) -> Unit,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(icons, key = { it.name }) { variant ->
+            val isSelected = variant == selectedIcon
+            val scale by animateFloatAsState(
+                targetValue = if (isSelected) 1.06f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+                label = "appIconScale",
+            )
+
+            Column(
+                modifier = Modifier
+                    .width(74.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onSelectIcon(variant) }
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(58.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (isSelected) {
+                                    Modifier
+                                        .border(
+                                            width = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            shape = RoundedCornerShape(16.dp),
+                                        )
+                                        .padding(3.dp)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clip(RoundedCornerShape(if (isSelected) 13.dp else 15.dp))
+                            .border(
+                                width = 0.75.dp,
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(if (isSelected) 13.dp else 15.dp),
+                            ),
+                    ) {
+                        Image(
+                            painter = painterResource(id = variant.previewRes()),
+                            contentDescription = variant.label,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .border(1.5.dp, MaterialTheme.colorScheme.surfaceVariant, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(7.dp))
+
+                Text(
+                    text = variant.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    ),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
 }
 

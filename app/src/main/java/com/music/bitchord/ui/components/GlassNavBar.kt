@@ -17,6 +17,7 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,6 +59,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -74,6 +76,7 @@ import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.settings.AppDesignStyle
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.MiniPlayerTimelineStyle
+import com.music.bitchord.data.settings.SurfaceStyle
 import com.music.bitchord.playback.PlaybackPosition
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBar
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBarDefaults
@@ -81,6 +84,8 @@ import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBarScrollConne
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.ui.player.PlayerDock
+import com.music.bitchord.ui.theme.LocalSeasonalTheme
+import com.music.bitchord.ui.theme.SeasonalTheme
 import com.music.bitchord.ui.theme.rememberArtworkPalette
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -105,6 +110,42 @@ import kotlin.math.roundToLong
  * [song] null means nothing is playing, and the accessory is simply absent: the
  * bar is then the tab pill and Search alone, and the collapse still works.
  */
+/**
+ * Resolves the subtle artwork-tinted glass wash for collapsed dock pills
+ * (`[Active Tab Pill] + [Inline Mini-Player] + [Search Circle]`).
+ *
+ * Returns `null` when [artworkAccent] is absent so the pills remain neutral
+ * when no track is playing. Blend ratios are kept low so dark/light ink
+ * contrast remains crisp across [SurfaceStyle.LIQUID_GLASS], [SurfaceStyle.FROST],
+ * and [SurfaceStyle.SOLID] (reduced dynamic blur keeps at most a subtle static tint).
+ */
+internal fun resolveCollapsedDockSurfaceTint(
+    artworkAccent: Color?,
+    isLightSurface: Boolean,
+    effectiveStyle: SurfaceStyle,
+): Color? {
+    val accent = artworkAccent ?: return null
+    val base = when (effectiveStyle) {
+        SurfaceStyle.LIQUID_GLASS,
+        SurfaceStyle.OPTICAL_GLASS_V3,
+        -> if (isLightSurface) Color(0xFFFAFAFA) else Color(0xFF121212)
+        SurfaceStyle.FROST,
+        SurfaceStyle.OG_CHORDPLAY,
+        SurfaceStyle.SOLID,
+        -> if (isLightSurface) Color(0xFFF5F5F7) else Color(0xFF1C1C1E)
+    }
+    val fraction = when (effectiveStyle) {
+        SurfaceStyle.LIQUID_GLASS,
+        SurfaceStyle.OPTICAL_GLASS_V3,
+        -> if (isLightSurface) 0.12f else 0.20f
+        SurfaceStyle.FROST,
+        SurfaceStyle.OG_CHORDPLAY,
+        -> if (isLightSurface) 0.10f else 0.16f
+        SurfaceStyle.SOLID -> if (isLightSurface) 0.08f else 0.12f
+    }
+    return lerpColor(base, accent, fraction)
+}
+
 @Composable
 fun GlassNavBar(
     tabs: List<BottomTab>,
@@ -147,14 +188,28 @@ fun GlassNavBar(
     // handler out of the key.
     val currentOnTabSelected by rememberUpdatedState(onTabSelected)
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val effectiveStyle = rememberEffectiveSurfaceStyle()
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val artworkPalette = song?.let { rememberArtworkPalette(it.thumbnailUrl, artPx = ROW_ART_PX, dark = isDark) }
+    val collapsedSurfaceTint = resolveCollapsedDockSurfaceTint(
+        artworkAccent = artworkPalette?.accent,
+        isLightSurface = !isDark,
+        effectiveStyle = effectiveStyle,
+    )
+
     // Search is the odd one out in the iOS 26 layout: a circle of its own beside
-    // the pill rather than a quarter of it. It is the last tab in BitChord's
-    // order, which is where the shape wants it anyway.
+    // the pill when collapsed, and the fifth tab inside the unified capsule when
+    // expanded.
     val standaloneIndex = tabs.lastIndex
 
-    // A factory, not a value — see the note in FloatingTabBar's header. Each of
+    // Factories, not values — see the note in FloatingTabBar's header. Each of
     // the three surfaces gets its own glass modifier and so its own shape cache.
     val glassSurface: @Composable () -> Modifier = { Modifier.liquidGlass(shape = pillShape) }
+    val inlineGlassSurface: @Composable () -> Modifier = {
+        Modifier.liquidGlass(shape = pillShape, surfaceTintOverride = collapsedSurfaceTint)
+    }
+    val isWinterTheme = LocalSeasonalTheme.current == SeasonalTheme.WINTER
 
     FloatingTabBar(
         selectedTabKey = selectedIndex,
@@ -165,6 +220,16 @@ fun GlassNavBar(
             .padding(bottom = 2.dp)
             .fillMaxWidth(),
         tabBarContentModifier = glassSurface,
+        inlineTabBarContentModifier = inlineGlassSurface,
+        tabBarOverlayModifier = {
+            Modifier.winterDockSnowOverlay(isWinterTheme, WinterSnowSurfaceStyle.BOTTOM_DOCK)
+        },
+        standaloneOverlayModifier = {
+            Modifier.winterDockSnowOverlay(isWinterTheme, WinterSnowSurfaceStyle.SEARCH_CIRCLE)
+        },
+        accessoryOverlayModifier = {
+            Modifier.winterDockSnowOverlay(isWinterTheme, WinterSnowSurfaceStyle.MINI_PLAYER)
+        },
         inlineAccessory = song?.let { current ->
             { accessoryModifier, _ ->
                 GlassNowPlaying(
@@ -184,7 +249,7 @@ fun GlassNavBar(
                     onBlockedControl = onBlockedControl,
                     dock = dock,
                     pull = pull,
-                    modifier = accessoryModifier.then(glassSurface()),
+                    modifier = accessoryModifier.then(inlineGlassSurface()),
                 )
             }
         },
@@ -240,8 +305,8 @@ fun GlassNavBar(
         ),
         // Held too: this is declared `Any?`, so a fresh list every pass is a
         // changed argument by identity and defeats skipping on its own.
-        contentKey = remember(selectedIndex, tabs, contentColor) {
-            listOf(selectedIndex, tabs, contentColor)
+        contentKey = remember(selectedIndex, tabs, contentColor, reduceAnimation) {
+            listOf(selectedIndex, tabs, contentColor, reduceAnimation)
         },
     ) {
         tabs.forEachIndexed { index, tab ->
@@ -263,6 +328,19 @@ fun GlassNavBar(
                             contentDescription = tab.label,
                             tint = tint,
                             isSelected = isSelected,
+                            tabIndex = index,
+                            isWinterTheme = isWinterTheme,
+                            reduceAnimation = reduceAnimation,
+                        )
+                    },
+                    title = {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = TAB_ICON_LABEL_GAP),
                         )
                     },
                     onClick = onClick,
@@ -276,6 +354,9 @@ fun GlassNavBar(
                             contentDescription = tab.label,
                             tint = tint,
                             isSelected = isSelected,
+                            tabIndex = index,
+                            isWinterTheme = isWinterTheme,
+                            reduceAnimation = reduceAnimation,
                         )
                     },
                     title = {
@@ -338,6 +419,8 @@ private fun GlassNowPlaying(
     val maxSwipeNudgePx = with(LocalDensity.current) { 14.dp.toPx() }
     val designStyle by AppSettings.appDesignStyle.collectAsStateWithLifecycle()
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val playerElasticConfig by AppSettings.playerElasticConfig.collectAsStateWithLifecycle()
+    val elasticButtons = !reduceAnimation && playerElasticConfig.enabled
     val miniplayerAnimationSpeed by AppSettings.miniplayerAnimationSpeed.collectAsStateWithLifecycle()
     val timelineStyle by AppSettings.miniPlayerTimelineStyle.collectAsStateWithLifecycle()
     var skipDirection by remember { mutableIntStateOf(1) }
@@ -374,7 +457,7 @@ private fun GlassNowPlaying(
     val isPressed by pressSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
         targetValue = if (isPressed) 1.04f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (reduceAnimation) snap() else spring(stiffness = Spring.StiffnessMediumLow),
         label = "accessoryPressScale",
     )
 
@@ -628,6 +711,11 @@ private fun GlassNowPlaying(
                     }
                 }
             }
+            val playInteraction = remember { MutableInteractionSource() }
+            val playScale = rememberMiniPlayerElasticScale(
+                interactionSource = playInteraction,
+                enabled = elasticButtons,
+            )
             if (isLoading) {
                 Box(Modifier.size(glyphSlot), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(
@@ -643,7 +731,14 @@ private fun GlassNowPlaying(
                         haptics.play(if (isPlaying) Haptic.Pause else Haptic.Resume)
                         onPlayPause()
                     },
-                    modifier = Modifier.size(glyphSlot),
+                    interactionSource = playInteraction,
+                    modifier = Modifier
+                        .size(glyphSlot)
+                        .graphicsLayer {
+                            val s = if (elasticButtons) playScale else 1f
+                            scaleX = s
+                            scaleY = s
+                        },
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -658,15 +753,32 @@ private fun GlassNowPlaying(
             // survive that, not a second transport button.
             if (!isInline) {
                 Spacer(Modifier.width(8.dp))
+                val nextInteraction = remember { MutableInteractionSource() }
+                val nextScale = rememberMiniPlayerElasticScale(
+                    interactionSource = nextInteraction,
+                    enabled = elasticButtons && !controlsLocked,
+                )
+                val (nextKickOffsetPx, triggerNextKick) = rememberMiniPlayerNextKick(
+                    enabled = elasticButtons && !controlsLocked,
+                )
                 IconButton(
                     onClick = {
                         skipDirection = 1
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         haptics.play(Haptic.SkipNext)
+                        triggerNextKick()
                         onNext()
                     },
                     enabled = !controlsLocked,
-                    modifier = Modifier.size(glyphSlot),
+                    interactionSource = nextInteraction,
+                    modifier = Modifier
+                        .size(glyphSlot)
+                        .graphicsLayer {
+                            val s = if (elasticButtons && !controlsLocked) nextScale else 1f
+                            scaleX = s
+                            scaleY = s
+                            translationX = if (elasticButtons && !controlsLocked) nextKickOffsetPx else 0f
+                        },
                 ) {
                     MiniPlayerNextGlyph(
                         tint = contentColor.copy(alpha = if (controlsLocked) 0.3f else 1f),
@@ -683,21 +795,32 @@ private fun GlassTabIcon(
     contentDescription: String?,
     tint: Color,
     isSelected: Boolean,
+    tabIndex: Int,
+    isWinterTheme: Boolean,
+    reduceAnimation: Boolean,
 ) {
     val iconScale by animateFloatAsState(
         targetValue = if (isSelected) 1.10f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
+        animationSpec = if (reduceAnimation) snap() else spring(dampingRatio = 0.6f, stiffness = 400f),
         label = "glassTabScale",
     )
-    Icon(
-        imageVector = icon,
-        contentDescription = contentDescription,
-        tint = tint,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(25.dp)
             .graphicsLayer {
                 scaleX = iconScale
                 scaleY = iconScale
             },
-    )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (isWinterTheme) {
+            WinterIconSnowCap(tabIndex = tabIndex)
+        }
+    }
 }

@@ -30,32 +30,24 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistRemove
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.data.settings.SongSwipeAction
+import com.music.bitchord.ui.player.PlayerSettings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.SwipeToDismissBoxState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.music.bitchord.ui.haptics.Haptic
-import com.music.bitchord.ui.haptics.rememberHaptics
-import kotlin.math.abs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,10 +73,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -275,7 +265,7 @@ fun libraryGrid(available: Dp): LibraryGridSpec {
  * dismissing, since nothing is being removed. Long-press opens the actions
  * menu.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongRow(
     song: Song,
@@ -334,17 +324,16 @@ fun SongRow(
     activeTint: Color = MaterialTheme.colorScheme.primary,
     /** Search results use artwork bars instead of the usual current-song icon. */
     searchPlayingStyle: Boolean = false,
-    /** True while a Downloads row belongs to the current multi-selection. */
+    /** True while a Downloads or detail row belongs to the current multi-selection. */
     selected: Boolean = false,
+    selectionMode: Boolean = false,
     showSourceQuality: Boolean = false,
     badge: (@Composable () -> Unit)? = null,
     leftSwipeAction: SongSwipeAction? = null,
     episodePlayedPercent: Int = 0,
     episodeRemainingText: String? = null,
 ) {
-    val haptics = rememberHaptics()
-    val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
-    var boxWidth by remember { mutableFloatStateOf(0f) }
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
 
     val rightAction by AppUi.host.songSwipeRightAction.collectAsStateWithLifecycle()
     val configuredLeftAction by AppUi.host.songSwipeLeftAction.collectAsStateWithLifecycle()
@@ -357,30 +346,6 @@ fun SongRow(
     val canSwipeRight = (currentOnSwipeRight ?: currentOnSwipeToQueue) != null && rightAction != SongSwipeAction.NONE
     val canSwipeLeft = (currentOnSwipeLeft ?: (if (currentOnSwipeRight == null) currentOnSwipeToQueue else null)) != null && leftAction != SongSwipeAction.NONE
     val hasSwipe = canSwipeRight || canSwipeLeft
-
-    val swipeState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            when (value) {
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    if (canSwipeRight) {
-                        haptics.play(Haptic.Select)
-                        (currentOnSwipeRight ?: currentOnSwipeToQueue)?.invoke()
-                    }
-                    false
-                }
-                SwipeToDismissBoxValue.EndToStart -> {
-                    if (canSwipeLeft) {
-                        haptics.play(Haptic.Select)
-                        (currentOnSwipeLeft ?: currentOnSwipeToQueue)?.invoke()
-                    }
-                    false
-                }
-                SwipeToDismissBoxValue.Settled -> false
-            }
-        },
-        positionalThreshold = { distance -> distance * 0.40f },
-    )
-    swipeStateHolder.value = swipeState
 
     if (!hasSwipe) {
         SongRowContent(
@@ -397,6 +362,7 @@ fun SongRow(
             activeTint = activeTint,
             searchPlayingStyle = searchPlayingStyle,
             selected = selected,
+            selectionMode = selectionMode,
             showSourceQuality = showSourceQuality,
             badge = badge,
             episodePlayedPercent = episodePlayedPercent,
@@ -405,49 +371,26 @@ fun SongRow(
         return
     }
 
-    // The row reveals "Queue" from the first pixel of the drag, but it only
-    // *commits* past 45% of the width — so without this the label is a promise
-    // the finger can't check. One light tick at the crossing is the whole point:
-    // let go now and it queues.
-    LaunchedEffect(swipeState, boxWidth) {
-        if (boxWidth <= 0f) return@LaunchedEffect
-        val armAt = boxWidth * 0.40f
-        var armed = false
-        snapshotFlow { try { swipeState.requireOffset() } catch (e: Exception) { 0f } }
-            .collect { offset ->
-                val travelled = abs(offset)
-                when {
-                    !armed && travelled >= armAt -> {
-                        armed = true
-                        haptics.play(Haptic.Tick)
-                    }
-                    // Silent, and with hysteresis: dragging back under the line
-                    // re-arms, but so does the spring-back after a successful
-                    // queue, and that must not buzz the same gesture twice.
-                    armed && travelled < armAt * 0.8f -> armed = false
-                }
-            }
-    }
+    val rightSpec = remember(rightAction, activeTint) { rightAction.toSwipeSpec(activeTint) }
+    val leftSpec = remember(leftAction, activeTint) { leftAction.toSwipeSpec(activeTint) }
 
-    SwipeToDismissBox(
-        state = swipeState,
-        modifier = modifier.onSizeChanged { boxWidth = it.width.toFloat() },
-        enableDismissFromStartToEnd = canSwipeRight,
-        enableDismissFromEndToStart = canSwipeLeft,
-        backgroundContent = {
-            QueueSwipeBackground(
-                swipeState = swipeState,
-                rightAction = rightAction,
-                leftAction = leftAction,
-            )
-        },
+    ElasticSwipeRow(
+        canSwipeRight = canSwipeRight,
+        canSwipeLeft = canSwipeLeft,
+        rightAction = rightSpec,
+        leftAction = leftSpec,
+        onSwipeRight = { (currentOnSwipeRight ?: currentOnSwipeToQueue)?.invoke() },
+        onSwipeLeft = { (currentOnSwipeLeft ?: currentOnSwipeToQueue)?.invoke() },
+        rowBackground = rowBackground,
+        reduceAnimation = reduceAnimation,
+        modifier = modifier,
     ) {
         SongRowContent(
             song = song,
             onClick = onClick,
             onLongPress = onLongPress,
             onMore = onMore ?: onLongPress,
-            modifier = Modifier.background(rowBackground),
+            modifier = Modifier,
             trackNumber = trackNumber,
             subtitleColor = subtitleColor,
             downloadedTint = downloadedTint,
@@ -456,6 +399,7 @@ fun SongRow(
             activeTint = activeTint,
             searchPlayingStyle = searchPlayingStyle,
             selected = selected,
+            selectionMode = selectionMode,
             showSourceQuality = showSourceQuality,
             badge = badge,
             episodePlayedPercent = episodePlayedPercent,
@@ -464,45 +408,9 @@ fun SongRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun QueueSwipeBackground(
-    swipeState: SwipeToDismissBoxState,
-    rightAction: SongSwipeAction,
-    leftAction: SongSwipeAction,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .drawWithContent {
-                val offset = try { swipeState.requireOffset() } catch (e: Exception) { 0f }
-                if (offset > 0f) {
-                    clipRect(left = 0f, top = 0f, right = offset, bottom = size.height) {
-                        this@drawWithContent.drawContent()
-                    }
-                } else if (offset < 0f) {
-                    clipRect(left = size.width + offset, top = 0f, right = size.width, bottom = size.height) {
-                        this@drawWithContent.drawContent()
-                    }
-                }
-            }
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
-            .padding(horizontal = PAGE_GUTTER),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        SwipeActionLabel(rightAction)
-        SwipeActionLabel(leftAction)
-    }
-}
-
-@Composable
-private fun SwipeActionLabel(action: SongSwipeAction) {
-    if (action == SongSwipeAction.NONE) {
-        Spacer(Modifier.width(1.dp))
-        return
-    }
-    val icon = when (action) {
+private fun SongSwipeAction.toSwipeSpec(accentColor: Color): SwipeActionSpec? {
+    if (this == SongSwipeAction.NONE) return null
+    val icon = when (this) {
         SongSwipeAction.PLAY_NEXT -> BitChordIcons.PlayNext
         SongSwipeAction.ADD_TO_QUEUE -> BitChordIcons.AddToQueue
         SongSwipeAction.TOGGLE_LIKE -> Icons.Rounded.Favorite
@@ -511,20 +419,11 @@ private fun SwipeActionLabel(action: SongSwipeAction) {
         SongSwipeAction.OPEN_MENU -> Icons.Rounded.MoreVert
         SongSwipeAction.NONE -> BitChordIcons.PlaylistAdd
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = action.label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
+    return SwipeActionSpec(
+        icon = icon,
+        label = label,
+        accentColor = accentColor,
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -543,6 +442,7 @@ private fun SongRowContent(
     activeTint: Color = MaterialTheme.colorScheme.primary,
     searchPlayingStyle: Boolean = false,
     selected: Boolean = false,
+    selectionMode: Boolean = false,
     showSourceQuality: Boolean = false,
     badge: (@Composable () -> Unit)? = null,
     episodePlayedPercent: Int = 0,
@@ -570,6 +470,15 @@ private fun SongRowContent(
             .padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionMode) {
+            Icon(
+                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = if (selected) stringResource(Res.string.selected) else null,
+                tint = if (selected) activeTint else subtitleColor.copy(alpha = 0.72f),
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+        }
         if (trackNumber != null) {
             // Centred between the screen edge and the title (see
             // [TRACK_NUMBER_WIDTH]). Same height as the artwork, so rows stay
@@ -693,7 +602,7 @@ private fun SongRowContent(
         if (downloadedTint != null) {
             DownloadedBadge(song.videoId, downloadedTint)
         }
-        if (selected) {
+        if (selected && !selectionMode) {
             Spacer(Modifier.width(8.dp))
             Icon(
                 Icons.Rounded.CheckCircle,

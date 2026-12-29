@@ -11,6 +11,9 @@
 package com.music.bitchord.ui.screens
 
 import com.music.bitchord.ui.components.ChordPlaySlider
+import com.music.bitchord.ui.components.WinterSantaHatOverlay
+import com.music.bitchord.ui.haptics.Haptic
+import com.music.bitchord.ui.haptics.rememberHaptics
 
 import android.content.Context
 import android.content.Intent
@@ -30,6 +33,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,12 +54,15 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -65,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.R
@@ -74,10 +83,18 @@ import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.AutomixPerformanceMode
 import com.music.bitchord.data.settings.DownloadFormat
 import com.music.bitchord.data.settings.DownloadQuality
+import com.music.bitchord.data.settings.SurfaceStyle
 import com.music.bitchord.data.settings.ThemeMode
 import com.music.bitchord.ui.components.IosSwitch
+import com.music.bitchord.ui.components.backdrop.Backdrop
+import com.music.bitchord.ui.components.glassv3.OpticalGlassV3Spec
+import com.music.bitchord.ui.components.glassv3.opticalGlassV3
+import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.ui.components.lightweightLiquidGlass
+import com.music.bitchord.ui.components.rememberEffectiveSurfaceStyle
 import java.util.Locale
+
+internal val LocalSettingsBackdrop = compositionLocalOf<Backdrop?> { null }
 
 
 internal val GroupShape = RoundedCornerShape(16.dp)
@@ -297,30 +314,33 @@ internal fun AccountCard(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (account?.thumbnailUrl != null) {
-            AsyncImage(
-                model = account.thumbnailUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Person,
+        Box(contentAlignment = Alignment.Center) {
+            if (account?.thumbnailUrl != null) {
+                AsyncImage(
+                    model = account.thumbnailUrl,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape),
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
             }
+            WinterSantaHatOverlay(avatarSize = 44.dp)
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -700,13 +720,50 @@ internal fun SettingsGroup(
         } else {
             Spacer(Modifier.height(topSpacing))
         }
-        Column(
-            modifier = Modifier
+        val effectiveStyle = rememberEffectiveSurfaceStyle()
+        val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+        val settingsBackdrop = LocalSettingsBackdrop.current
+        val useGlassV3 = effectiveStyle == SurfaceStyle.OPTICAL_GLASS_V3 &&
+            !reduceDynamicBlur &&
+            settingsBackdrop != null &&
+            isGlassSupported()
+
+        val cardModifier = if (useGlassV3) {
+            val intensity by AppSettings.liquidGlassIntensity.collectAsStateWithLifecycle()
+            val v3Blur by AppSettings.opticalGlassV3Blur.collectAsStateWithLifecycle()
+            val v3Depth by AppSettings.opticalGlassV3Depth.collectAsStateWithLifecycle()
+            val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+            val spec = remember(isLightSurface, intensity, v3Blur, v3Depth) {
+                OpticalGlassV3Spec.adaptiveFrostedCapsule(
+                    isLightSurface = isLightSurface,
+                    intensity = intensity,
+                    blurStrength = v3Blur,
+                    depthStrength = v3Depth,
+                )
+            }
+            val scrim = if (isLightSurface) {
+                Color.White.copy(alpha = 0.28f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.16f)
+            }
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = GROUP_INSET)
+                .opticalGlassV3(
+                    backdrop = settingsBackdrop!!,
+                    shape = GroupShape,
+                    spec = spec,
+                    adaptiveScrimColor = scrim,
+                    castsShadow = true,
+                )
+        } else {
+            Modifier
                 .fillMaxWidth()
                 .padding(horizontal = GROUP_INSET)
                 .clip(GroupShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        }
+        Column(modifier = cardModifier) {
             content()
         }
         if (footer != null) {
@@ -726,10 +783,16 @@ internal fun SettingsGroup(
 
 @Composable
 internal fun RowDivider() {
+    val effectiveStyle = rememberEffectiveSurfaceStyle()
+    val dividerColor = if (effectiveStyle == SurfaceStyle.OPTICAL_GLASS_V3) {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
     HorizontalDivider(
         modifier = Modifier.padding(start = TEXT_INSET),
         thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outline,
+        color = dividerColor,
     )
 }
 
@@ -958,5 +1021,62 @@ internal fun DestructiveRow(
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.primary,
         )
+    }
+}
+
+/**
+ * Horizontally scrollable pill selector for 5-option [com.music.bitchord.data.settings.SurfaceStyle]
+ * lists so labels like "Liquid Glass", "Glass v3", and "OG ChordPlay" never truncate on narrow screens.
+ */
+@Composable
+internal fun SurfaceStyleChipRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberHaptics()
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        itemsIndexed(options) { index, label ->
+            val selected = index == selectedIndex
+            val containerColor = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else if (isDark) {
+                Color.White.copy(alpha = 0.08f)
+            } else {
+                Color.Black.copy(alpha = 0.06f)
+            }
+            val contentColor = if (selected) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            }
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(containerColor, CircleShape)
+                    .clickable {
+                        if (!selected) {
+                            haptics.play(Haptic.Select)
+                            onSelect(index)
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = contentColor,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }

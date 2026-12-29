@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -55,8 +56,12 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.SurfaceStyle
+import com.music.bitchord.ui.components.glassv3.recessedOpticalCavity
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
+import com.music.bitchord.ui.theme.LocalSeasonalTheme
+import com.music.bitchord.ui.theme.SeasonalTheme
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
@@ -163,8 +168,10 @@ fun FloatingBottomBar(
 ) {
     val pillShape = RoundedCornerShape(percent = 50)
     val container = MaterialTheme.colorScheme.surface
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
+    val effectiveStyle = rememberEffectiveSurfaceStyle()
+    val useGlass = effectiveStyle.isLiquidLike
+    val useOpticalV3 = effectiveStyle == SurfaceStyle.OPTICAL_GLASS_V3
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     // The glass settle is exactly the motion "reduce animation" promises to
     // drop — snapping both the indicator's travel and the glyph's pop to
@@ -216,26 +223,34 @@ fun FloatingBottomBar(
 
     LaunchedEffect(selectedIndex) { dragOffset = 0f }
 
+    val isWinterTheme = LocalSeasonalTheme.current == SeasonalTheme.WINTER
+
     Box(
         modifier = modifier
             .windowInsetsPadding(floatingBarInsets)
             .padding(horizontal = BAR_GUTTER)
             .padding(bottom = 2.dp)
             .fillMaxWidth()
+            .winterDockSnowOverlay(
+                enabled = isWinterTheme,
+                style = WinterSnowSurfaceStyle.BOTTOM_DOCK,
+            )
             .clip(pillShape)
             .then(
-                if (reduceDynamicBlur) {
-                    Modifier.background(container)
-                } else if (useGlass) {
-                    Modifier.liquidGlass(shape = pillShape)
-                } else {
-                    Modifier.optimizedHazeEffect(
-                        state = hazeState,
-                        style = HazeMaterials.regular(container),
-                    )
+                when (effectiveStyle) {
+                    SurfaceStyle.SOLID -> Modifier
+                        .solidSurface(shape = pillShape, color = container)
+                    SurfaceStyle.FROST,
+                    SurfaceStyle.OG_CHORDPLAY,
+                    -> Modifier
+                        .liquidGlass(shape = pillShape, hazeStateOverride = hazeState)
+                    SurfaceStyle.LIQUID_GLASS -> Modifier
+                        .liquidGlass(shape = pillShape)
+                        .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, pillShape)
+                    SurfaceStyle.OPTICAL_GLASS_V3 -> Modifier
+                        .liquidGlass(shape = pillShape)
                 },
             )
-            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, pillShape)
             .padding(horizontal = PILL_INSET, vertical = PILL_INSET),
     ) {
         if (tabWidthPx > 0f) {
@@ -253,10 +268,20 @@ fun FloatingBottomBar(
                         scaleX = 1f + lag * STRETCH
                         scaleY = 1f - lag * STRETCH * SQUASH
                     }
-                    .clip(pillShape)
-                    .background(
-                        if (useGlass && !reduceDynamicBlur) glassIndicatorColor()
-                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    .then(
+                        if (useOpticalV3) {
+                            Modifier.recessedOpticalCavity(
+                                shape = pillShape,
+                                isLightSurface = isLightSurface,
+                            )
+                        } else {
+                            Modifier
+                                .clip(pillShape)
+                                .background(
+                                    if (useGlass) glassIndicatorColor()
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                )
+                        },
                     ),
             )
         }
@@ -323,6 +348,8 @@ fun FloatingBottomBar(
                     tab = tab,
                     selected = index == selectedIndex,
                     glassSpec = glassSpec,
+                    tabIndex = index,
+                    isWinterTheme = isWinterTheme,
                     selectedTint = adaptiveTint,
                     unselectedTint = adaptiveTint?.copy(alpha = 0.65f),
                     onClick = { onTabSelected(index) },
@@ -340,6 +367,8 @@ private fun BottomBarItem(
     glassSpec: AnimationSpec<Float>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tabIndex: Int = -1,
+    isWinterTheme: Boolean = false,
     /** Overrides the theme's primary/onSurfaceVariant tint — see the glass branch above. */
     selectedTint: Color? = null,
     unselectedTint: Color? = null,
@@ -377,17 +406,25 @@ private fun BottomBarItem(
             }
             .padding(vertical = TAB_VERTICAL_PADDING),
     ) {
-        Icon(
-            imageVector = if (selected) tab.selectedIcon else tab.icon,
-            contentDescription = tab.label,
-            tint = tint,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(25.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                 },
-        )
+        ) {
+            Icon(
+                imageVector = if (selected) tab.selectedIcon else tab.icon,
+                contentDescription = tab.label,
+                tint = tint,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (isWinterTheme) {
+                WinterIconSnowCap(tabIndex = tabIndex)
+            }
+        }
         Spacer(Modifier.height(TAB_ICON_LABEL_GAP))
         Text(
             text = tab.label,

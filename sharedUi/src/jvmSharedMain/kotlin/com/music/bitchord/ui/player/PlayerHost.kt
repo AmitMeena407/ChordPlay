@@ -32,7 +32,10 @@ import com.music.bitchord.data.settings.CoverAnimationMode
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.AutomixPerformanceMode
 import com.music.bitchord.data.settings.FullscreenArtworkLyricsStyle
+import com.music.bitchord.data.settings.OneUiProgressVariant
 import com.music.bitchord.data.settings.PlayerLayoutMode
+import com.music.bitchord.data.settings.PlayerOptionsStyle
+import com.music.bitchord.data.settings.ProgressBarStyle
 import com.music.bitchord.data.settings.LastPlayerScreen
 import com.music.bitchord.data.settings.PlayerWaveStyle
 import com.music.bitchord.data.settings.SmartAnalysis
@@ -47,6 +50,7 @@ import kotlinx.coroutines.flow.StateFlow
 private val noCoverChange = MutableStateFlow<CoverTrackChange?>(null)
 private val defaultCoverAnimation = MutableStateFlow(CoverAnimationMode.NONE)
 private val defaultCanvasProviderOrder = MutableStateFlow(CanvasProvider.defaultOrder)
+private val defaultDisabledCanvasProviders = MutableStateFlow<Set<CanvasProvider>>(emptySet())
 private val emptySpotifySpdcToken = MutableStateFlow("")
 
 /**
@@ -168,6 +172,14 @@ interface PlayerHost {
     @Composable
     fun AudioPipelineDialog(hazeState: HazeState, isPlaying: Boolean, onDismiss: () -> Unit, accentColor: Color? = null)
 
+    /** Live sleep timer status for player chrome (pill strip, headers). */
+    @Composable
+    fun rememberSleepTimerUi(): SleepTimerUi = SleepTimerUi()
+
+    /** The sleep timer picker sheet (presets, end-of-track, custom slider). */
+    @Composable
+    fun SleepTimerSheet(hazeState: HazeState, accentColor: Color?, onDismiss: () -> Unit) = Unit
+
     /** Casting to a network receiver. Absent, and so never drawn, where the platform has none. */
     val castState: StateFlow<CastUi> get() = NoCast
 
@@ -205,26 +217,57 @@ interface PlayerHost {
     }
 
     /**
-     * Returns a Liquid Glass modal surface modifier when Liquid Glass is active
-     * and dynamic blur is permitted, or `null` to fall back to Haze/solid tinting.
+     * Captures the player backdrop layer alone (mesh/artwork/video/canvas) so
+     * always-visible player controls can perform optical Liquid Glass lens
+     * refraction against the live artwork without recursive self-capture.
      */
     @Composable
-    fun playerModalGlassModifier(
+    fun ProvidePlayerControlBackdrop(
+        isPlaying: Boolean,
+        liveCanvasVisible: Boolean,
+        trackKey: String,
+        content: @Composable (controlBackdropSourceModifier: Modifier) -> Unit,
+    ) {
+        content(Modifier)
+    }
+
+    /**
+     * Non-default-parameter implementation hook for [playerModalGlassModifier].
+     *
+     * Kept free of default parameter values because `@Composable` interface
+     * methods with both default parameters and a default body (`= null`) can
+     * be constant-folded to `null` by R8 through Compose's generated
+     * `$ComposeDefaultImpls.*$default` bridge.
+     */
+    @Composable
+    fun resolvePlayerModalGlassModifier(
         shape: CornerBasedShape,
         accentColor: Color?,
-        freezeGeometry: () -> Boolean = { false },
+        freezeGeometry: () -> Boolean,
     ): Modifier? = null
 
     /**
-     * Returns a lightweight Liquid Glass modifier for always-visible player controls
-     * (top bar buttons, bottom quality pill, action pill) when Liquid Glass is enabled,
-     * or `null` when disabled or unsupported.
+     * Non-default-parameter implementation hook for [playerControlGlassModifier].
      */
     @Composable
-    fun playerControlGlassModifier(
+    fun resolvePlayerControlGlassModifier(
         shape: CornerBasedShape,
-        accentColor: Color? = null,
-        showBorder: Boolean = true,
+        accentColor: Color?,
+        showBorder: Boolean,
+        active: Boolean,
+        isHeroControl: Boolean,
+        isContainer: Boolean,
+        isTopBar: Boolean,
+    ): Modifier? = null
+
+    /**
+     * Non-default-parameter implementation hook for [playerCardGlassModifier].
+     */
+    @Composable
+    fun resolvePlayerCardGlassModifier(
+        shape: CornerBasedShape,
+        accentColor: Color?,
+        freezeGeometry: () -> Boolean,
     ): Modifier? = null
 
     /** Spoken-word (podcast & audiobook) playback speed multiplier. */
@@ -310,8 +353,75 @@ object PlayerPlatform {
     }
 }
 
+/**
+ * Returns a Liquid Glass modal surface modifier when Liquid Glass is active
+ * and dynamic blur is permitted, or `null` to fall back to Haze/solid tinting.
+ */
+@Composable
+fun PlayerHost.playerModalGlassModifier(
+    shape: CornerBasedShape,
+    accentColor: Color?,
+    freezeGeometry: () -> Boolean = { false },
+): Modifier? = resolvePlayerModalGlassModifier(
+    shape = shape,
+    accentColor = accentColor,
+    freezeGeometry = freezeGeometry,
+)
+
+/**
+ * Returns a lightweight Liquid Glass modifier for always-visible player controls
+ * (top bar buttons, bottom quality pill, action pill) when Liquid Glass is enabled,
+ * or `null` when disabled or unsupported.
+ */
+@Composable
+fun PlayerHost.playerControlGlassModifier(
+    shape: CornerBasedShape,
+    accentColor: Color? = null,
+    showBorder: Boolean = true,
+    active: Boolean = false,
+    isHeroControl: Boolean = false,
+    isContainer: Boolean = false,
+    isTopBar: Boolean = false,
+): Modifier? = resolvePlayerControlGlassModifier(
+    shape = shape,
+    accentColor = accentColor,
+    showBorder = showBorder,
+    active = active,
+    isHeroControl = isHeroControl,
+    isContainer = isContainer,
+    isTopBar = isTopBar,
+)
+
+/**
+ * Returns a 4-style surface modifier for large swappable Player cards
+ * (`PortraitLyricsCard`, `PlayAlongCard`, `PortraitArtistCard`, `PortraitSongInfoCard`),
+ * or `null` when unavailable (e.g. Desktop JVM) so callers fall back to Haze/opaque styling.
+ */
+@Composable
+fun PlayerHost.playerCardGlassModifier(
+    shape: CornerBasedShape,
+    accentColor: Color? = null,
+    freezeGeometry: () -> Boolean = { false },
+): Modifier? = resolvePlayerCardGlassModifier(
+    shape = shape,
+    accentColor = accentColor,
+    freezeGeometry = freezeGeometry,
+)
+
+/** Frozen color + artwork preset applied to the Now Playing screen when Preserve Style / Saved Presets are active. */
+data class PlayerColorPreset(
+    val primaryHex: Long,
+    val secondaryHex: Long,
+    val backgroundHex: Long,
+    val surfaceHex: Long,
+    val artworkUrl: String? = null,
+)
+
+private val EMPTY_PLAYER_PRESET: StateFlow<PlayerColorPreset?> = MutableStateFlow(null)
+
 /** The settings the player reads, named and typed as the phone's AppSettings has them. */
 interface PlayerSettingsSource {
+    val activePlayerPreset: StateFlow<PlayerColorPreset?> get() = EMPTY_PLAYER_PRESET
     val coverAnimation: StateFlow<CoverAnimationMode> get() = defaultCoverAnimation
     val animatedCanvas: StateFlow<Boolean>
     val audioQualityCellular: StateFlow<AudioQuality>
@@ -331,6 +441,7 @@ interface PlayerSettingsSource {
     val preferUsbDac: StateFlow<Boolean>
     val prioritizeSpotifyCanvas: StateFlow<Boolean>
     val canvasProviderOrder: StateFlow<List<CanvasProvider>> get() = defaultCanvasProviderOrder
+    val disabledCanvasProviders: StateFlow<Set<CanvasProvider>> get() = defaultDisabledCanvasProviders
     val spotifySpdcToken: StateFlow<String> get() = emptySpotifySpdcToken
     val reduceAnimation: StateFlow<Boolean>
     val disableInfiniteLoops: StateFlow<Boolean> get() = reduceAnimation
@@ -338,7 +449,11 @@ interface PlayerSettingsSource {
     val playerAnimationSpeed: StateFlow<Float> get() = DEFAULT_PLAYER_ANIMATION_SPEED
     val reduceDynamicBlur: StateFlow<Boolean>
     val liquidGlass: StateFlow<Boolean> get() = DEFAULT_LIQUID_GLASS
+    val opticalGlassV3: StateFlow<Boolean> get() = DEFAULT_OPTICAL_GLASS_V3
+    val solidSurface: StateFlow<Boolean> get() = DEFAULT_SOLID_SURFACE
     val liquidGlassIntensity: StateFlow<Float> get() = DEFAULT_LIQUID_GLASS_INTENSITY
+    val frostBlurIntensity: StateFlow<Float> get() = DEFAULT_FROST_BLUR_INTENSITY
+    val extraLowVolume: StateFlow<Boolean> get() = DEFAULT_EXTRA_LOW_VOLUME
     val showNerdStats: StateFlow<Boolean>
     val smartAnalysis: StateFlow<SmartAnalysis>
     val smartFadeEnabled: StateFlow<Boolean>
@@ -355,8 +470,19 @@ interface PlayerSettingsSource {
     val versionAlignmentInProgress: StateFlow<Boolean>
     val appDesignStyle: StateFlow<AppDesignStyle>
     val playerLayoutMode: StateFlow<PlayerLayoutMode>
+    val playerOptionsStyle: StateFlow<PlayerOptionsStyle> get() = DEFAULT_PLAYER_OPTIONS_STYLE
     val playerInterfaceStyle: StateFlow<com.music.bitchord.data.settings.PlayerInterfaceStyle> get() = MutableStateFlow(com.music.bitchord.data.settings.PlayerInterfaceStyle.WAVEPLAY)
     val playerWaveStyle: StateFlow<PlayerWaveStyle> get() = DEFAULT_PLAYER_WAVE_STYLE
+    val progressBarStyle: StateFlow<ProgressBarStyle> get() = DEFAULT_PROGRESS_BAR_STYLE
+    val squiggleFrequency: StateFlow<Float> get() = DEFAULT_SQUIGGLE_FREQUENCY
+    val squiggleAmplitude: StateFlow<Float> get() = DEFAULT_SQUIGGLE_AMPLITUDE
+    val squiggleStrokeWidthDp: StateFlow<Float> get() = DEFAULT_SQUIGGLE_STROKE_WIDTH_DP
+    val squiggleSpeed: StateFlow<Float> get() = DEFAULT_SQUIGGLE_SPEED
+    val silkStrandsStrokeWidthDp: StateFlow<Float> get() = DEFAULT_SILK_STRANDS_STROKE_WIDTH_DP
+    val neonWaveStrokeWidthDp: StateFlow<Float> get() = DEFAULT_NEON_WAVE_STROKE_WIDTH_DP
+    val oneUiWaveHeight: StateFlow<Float> get() = DEFAULT_ONE_UI_WAVE_HEIGHT
+    val oneUiWaveSpeed: StateFlow<Float> get() = DEFAULT_ONE_UI_WAVE_SPEED
+    val oneUiProgressVariant: StateFlow<OneUiProgressVariant> get() = DEFAULT_ONE_UI_PROGRESS_VARIANT
     val playerElasticConfig: StateFlow<com.music.bitchord.data.settings.PlayerElasticConfig> get() = DEFAULT_PLAYER_ELASTIC_CONFIG
     val activeTrackWaveform: StateFlow<TrackAudioWaveform?> get() = EMPTY_TRACK_WAVEFORM
     val liveAudioLevel: StateFlow<Float> get() = ZERO_AUDIO_LEVEL
@@ -375,6 +501,7 @@ interface PlayerSettingsSource {
     fun setLyricsOffsetMs(value: Int)
     fun setFullscreenArtworkLyricsStyle(value: FullscreenArtworkLyricsStyle)
     fun setPlayerInterfaceStyle(value: com.music.bitchord.data.settings.PlayerInterfaceStyle) {}
+    fun setPlayerOptionsStyle(value: PlayerOptionsStyle) {}
     fun setPlayerWaveStyle(value: PlayerWaveStyle) {}
     fun setPlayerElasticConfig(value: com.music.bitchord.data.settings.PlayerElasticConfig) {}
     fun requestTrackWaveform(trackId: String, durationMs: Long) {}
@@ -385,11 +512,14 @@ interface PlayerSettingsSource {
     fun setSmartFadeEnabled(value: Boolean) {}
     fun setAutomixPerformance(value: AutomixPerformanceMode) {}
     fun setAutomixTempoMatching(value: Boolean) {}
+    fun setExtraLowVolume(value: Boolean) {}
 
     val playAlongTuning: StateFlow<GuitarTuning> get() = DEFAULT_PLAY_ALONG_TUNING
     val playAlongShowFingerNumbers: StateFlow<Boolean> get() = DEFAULT_PLAY_ALONG_FINGER_NUMBERS
     val playAlongLeftHanded: StateFlow<Boolean> get() = DEFAULT_PLAY_ALONG_LEFT_HANDED
     val playAlongNeuralModelEnabled: StateFlow<Boolean> get() = DEFAULT_PLAY_ALONG_NEURAL_MODEL
+    val playerCardOrder: StateFlow<List<String>> get() = DEFAULT_PLAYER_CARD_ORDER
+    val hiddenPlayerCards: StateFlow<Set<String>> get() = DEFAULT_HIDDEN_PLAYER_CARDS
 
     fun setPlayAlongTuning(value: GuitarTuning) {}
     fun setPlayAlongShowFingerNumbers(value: Boolean) {}
@@ -401,12 +531,29 @@ private val DEFAULT_PLAY_ALONG_TUNING = MutableStateFlow(GuitarTuning.STANDARD)
 private val DEFAULT_PLAY_ALONG_FINGER_NUMBERS = MutableStateFlow(true)
 private val DEFAULT_PLAY_ALONG_LEFT_HANDED = MutableStateFlow(false)
 private val DEFAULT_PLAY_ALONG_NEURAL_MODEL = MutableStateFlow(false)
+private val DEFAULT_PLAYER_CARD_ORDER = MutableStateFlow(PlayerCardSlot.DEFAULT_ORDER)
+private val DEFAULT_HIDDEN_PLAYER_CARDS = MutableStateFlow<Set<String>>(emptySet())
 
 private val DEFAULT_PLAYER_ANIMATION_SPEED = MutableStateFlow(1.0f)
 private val DEFAULT_LIQUID_GLASS = MutableStateFlow(false)
+private val DEFAULT_OPTICAL_GLASS_V3 = MutableStateFlow(false)
+private val DEFAULT_SOLID_SURFACE = MutableStateFlow(false)
+private val DEFAULT_PLAYER_OPTIONS_STYLE = MutableStateFlow(PlayerOptionsStyle.SCROLLING_PILLS)
 private val DEFAULT_LIQUID_GLASS_INTENSITY = MutableStateFlow(0.75f)
+private val DEFAULT_FROST_BLUR_INTENSITY = MutableStateFlow(0.65f)
+private val DEFAULT_EXTRA_LOW_VOLUME = MutableStateFlow(false)
 private val ZERO_IDLE_FRAME_MS = MutableStateFlow(0L)
 private val DEFAULT_PLAYER_WAVE_STYLE = MutableStateFlow(PlayerWaveStyle.AURORA_SILK)
+private val DEFAULT_PROGRESS_BAR_STYLE = MutableStateFlow(ProgressBarStyle.AURORA_SILK)
+private val DEFAULT_SQUIGGLE_FREQUENCY = MutableStateFlow(1.0f)
+private val DEFAULT_SQUIGGLE_AMPLITUDE = MutableStateFlow(1.0f)
+private val DEFAULT_SQUIGGLE_STROKE_WIDTH_DP = MutableStateFlow(5.5f)
+private val DEFAULT_SQUIGGLE_SPEED = MutableStateFlow(1.0f)
+private val DEFAULT_SILK_STRANDS_STROKE_WIDTH_DP = MutableStateFlow(5.5f)
+private val DEFAULT_NEON_WAVE_STROKE_WIDTH_DP = MutableStateFlow(5.5f)
+private val DEFAULT_ONE_UI_WAVE_HEIGHT = MutableStateFlow(1.0f)
+private val DEFAULT_ONE_UI_WAVE_SPEED = MutableStateFlow(1.0f)
+private val DEFAULT_ONE_UI_PROGRESS_VARIANT = MutableStateFlow(OneUiProgressVariant.ONE_UI)
 private val DEFAULT_PLAYER_ELASTIC_CONFIG = MutableStateFlow(com.music.bitchord.data.settings.PlayerElasticConfig())
 private val EMPTY_TRACK_WAVEFORM = MutableStateFlow<TrackAudioWaveform?>(null)
 private val ZERO_AUDIO_LEVEL = MutableStateFlow(0f)
@@ -416,8 +563,8 @@ internal val PlayerSettings: PlayerSettingsSource
     get() = PlayerPlatform.host.settings
 
 /** The lyric offset sheet's range, in milliseconds either way. */
-const val MIN_LYRICS_OFFSET_MS = -5_000
-const val MAX_LYRICS_OFFSET_MS = 5_000
+const val MIN_LYRICS_OFFSET_MS = -15_000
+const val MAX_LYRICS_OFFSET_MS = 15_000
 
 /** A system output level, 0..1, and the means to set it. */
 interface SystemVolume {
@@ -455,6 +602,12 @@ data class PartyUi(
     val members: List<PartyMember> = emptyList(),
     val you: PartyMember? = null,
     val code: String? = null,
+)
+
+/** Live sleep timer status exposed to sharedUi player surfaces. */
+data class SleepTimerUi(
+    val active: Boolean = false,
+    val label: String? = null,
 )
 
 sealed interface LyricsTranslationResult {
@@ -581,6 +734,23 @@ fun isCanvasFrameReady(
         (portraitRevealBounds != IntSize.Zero && viewSize == portraitRevealBounds)
     return (contentMode == CanvasContentMode.CROP || transformed) && layoutReady
 }
+
+/** Ignores transient `VideoSize.UNKNOWN` (`0x0`) emissions during source swaps. */
+fun isValidCanvasVideoSize(width: Int, height: Int): Boolean = width > 0 && height > 0
+
+/**
+ * In portrait-fit mode, only drop the rendered frame on a surface resize when
+ * the new surface size does not match the expected full-player reveal bounds.
+ */
+fun shouldResetPortraitOnSurfaceSizeChange(
+    contentMode: CanvasContentMode,
+    clipAspect: Float,
+    portraitRevealBounds: IntSize,
+    newSize: IntSize,
+): Boolean = contentMode == CanvasContentMode.FIT_PORTRAIT &&
+    clipAspect in 0f..1f &&
+    portraitRevealBounds != IntSize.Zero &&
+    newSize != portraitRevealBounds
 
 /** Everything [CanvasArtworkPlayer] is asked, handed to the platform's decoder as one value. */
 class CanvasVideoSpec(

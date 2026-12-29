@@ -22,13 +22,50 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.bitchord.ui.components.elasticMenuTouch
+import com.music.bitchord.ui.utils.containSheetGestures
+import kotlin.math.roundToInt
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.canvas.CanvasRepository
 import com.music.bitchord.data.listentogether.ListenTogether
@@ -40,6 +77,8 @@ import com.music.bitchord.data.playalong.GuitarTuning
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.DockStyle
 import com.music.bitchord.data.settings.LastPlayerScreen
+import com.music.bitchord.data.settings.PlayerOptionsStyle
+import com.music.bitchord.data.settings.SurfaceStyle
 import com.music.bitchord.playback.AndroidCoverPlayback
 import com.music.bitchord.playback.AndroidAutomixStudio
 import com.music.bitchord.playback.AudioOutputStatus
@@ -51,11 +90,22 @@ import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.playback.playalong.AndroidChordTimelineSource
 import com.music.bitchord.playback.playalong.ChordModelManager
 import com.music.bitchord.playback.playalong.ChordModelState
+import com.music.bitchord.ui.components.ActionRowStyle
+import com.music.bitchord.ui.components.LocalActionRowStyle
+import com.music.bitchord.ui.components.LocalPlayerControlBackdrop
 import com.music.bitchord.ui.components.LocalPlayerOverlayBackdrop
+import com.music.bitchord.ui.components.SleepTimerPicker
+import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
+import com.music.bitchord.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.rememberPacedPlayerBackdropBinding
 import com.music.bitchord.ui.components.isGlassSupported
+import com.music.bitchord.ui.components.rememberEffectiveNowPlayingSurfaceStyle
+import com.music.bitchord.ui.components.rememberPlayerCardSurfaceModifier
 import com.music.bitchord.ui.components.rememberPlayerControlLiquidGlassModifier
 import com.music.bitchord.ui.components.rememberPlayerLiquidGlassSurfaceModifier
+import com.music.bitchord.ui.components.resolveEffectiveSurfaceStyle
+import com.music.bitchord.ui.components.sleepTimerStatus
+import com.music.bitchord.ui.theme.ArtworkPalette
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,18 +133,63 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val main = Handler(Looper.getMainLooper())
 
-    private val liquidGlassFlow: StateFlow<Boolean> = combine(
-        AppSettings.liquidGlass,
-        AppSettings.dockStyle,
-    ) { glass, style ->
-        (glass || style == DockStyle.LIQUID) && isGlassSupported()
+    private val nowPlayingEffectiveSurfaceFlow: StateFlow<SurfaceStyle> = combine(
+        AppSettings.syncSurfaceStyleToNowPlaying,
+        AppSettings.surfaceStyle,
+        AppSettings.nowPlayingSurfaceStyle,
+        AppSettings.reduceDynamicBlur,
+    ) { sync, globalStyle, npStyle, reduceBlur ->
+        resolveEffectiveSurfaceStyle(
+            selected = if (sync) globalStyle else npStyle,
+            glassSupported = isGlassSupported(),
+            reduceDynamicBlur = reduceBlur,
+        )
     }.stateIn(
         scope,
         SharingStarted.Eagerly,
-        (AppSettings.liquidGlass.value || AppSettings.dockStyle.value == DockStyle.LIQUID) && isGlassSupported(),
+        resolveEffectiveSurfaceStyle(
+            selected = if (AppSettings.syncSurfaceStyleToNowPlaying.value) {
+                AppSettings.surfaceStyle.value
+            } else {
+                AppSettings.nowPlayingSurfaceStyle.value
+            },
+            glassSupported = isGlassSupported(),
+            reduceDynamicBlur = AppSettings.reduceDynamicBlur.value,
+        ),
     )
 
+    private val liquidGlassFlow: StateFlow<Boolean> = nowPlayingEffectiveSurfaceFlow
+        .map { it.isLiquidLike }
+        .stateIn(scope, SharingStarted.Eagerly, nowPlayingEffectiveSurfaceFlow.value.isLiquidLike)
+
+    private val opticalGlassV3Flow: StateFlow<Boolean> = nowPlayingEffectiveSurfaceFlow
+        .map { it == SurfaceStyle.OPTICAL_GLASS_V3 }
+        .stateIn(scope, SharingStarted.Eagerly, nowPlayingEffectiveSurfaceFlow.value == SurfaceStyle.OPTICAL_GLASS_V3)
+
+    private val solidSurfaceFlow: StateFlow<Boolean> = nowPlayingEffectiveSurfaceFlow
+        .map { it == SurfaceStyle.SOLID }
+        .stateIn(scope, SharingStarted.Eagerly, nowPlayingEffectiveSurfaceFlow.value == SurfaceStyle.SOLID)
+
+    private val activePlayerPresetFlow = kotlinx.coroutines.flow.combine(
+        AppSettings.syncPlayerPresetWithHome,
+        AppSettings.activeCustomPaletteId,
+        AppSettings.activeNowPlayingPaletteId,
+        AppSettings.customPalettes,
+    ) { syncWithHome, homeId, nowPlayingId, palettes ->
+        val targetId = if (syncWithHome) homeId else nowPlayingId
+        palettes.firstOrNull { it.id == targetId }?.let { p ->
+            PlayerColorPreset(
+                primaryHex = p.primaryHex,
+                secondaryHex = p.secondaryHex,
+                backgroundHex = p.backgroundHex,
+                surfaceHex = p.surfaceHex,
+                artworkUrl = p.artworkUrl,
+            )
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
     override val settings: PlayerSettingsSource = object : PlayerSettingsSource {
+        override val activePlayerPreset get() = activePlayerPresetFlow
         override val coverAnimation get() = AppSettings.coverAnimation
         override val animatedCanvas get() = AppSettings.animatedCanvas
         override val audioQualityCellular get() = AppSettings.audioQualityCellular
@@ -115,6 +210,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val preferUsbDac get() = AppSettings.preferUsbDac
         override val prioritizeSpotifyCanvas get() = AppSettings.prioritizeSpotifyCanvas
         override val canvasProviderOrder get() = AppSettings.canvasProviderOrder
+        override val disabledCanvasProviders get() = AppSettings.disabledCanvasProviders
         override val spotifySpdcToken get() = AppSettings.spotifySpdcToken
         override val reduceAnimation get() = AppSettings.reduceAnimation
         override val disableInfiniteLoops get() = AppSettings.disableInfiniteLoops
@@ -122,7 +218,12 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val playerAnimationSpeed get() = AppSettings.playerAnimationSpeed
         override val reduceDynamicBlur get() = AppSettings.reduceDynamicBlur
         override val liquidGlass get() = liquidGlassFlow
+        override val opticalGlassV3 get() = opticalGlassV3Flow
+        override val solidSurface get() = solidSurfaceFlow
         override val liquidGlassIntensity get() = AppSettings.liquidGlassIntensity
+        override val frostBlurIntensity get() = AppSettings.adaptiveDockBlurIntensity
+        override val extraLowVolume get() = AppSettings.extraLowVolume
+        override fun setExtraLowVolume(value: Boolean) = AppSettings.setExtraLowVolume(value)
         override val showNerdStats get() = AppSettings.showNerdStats
         override val smartAnalysis get() = AppSettings.smartAnalysis
         override val smartFadeEnabled get() = AppSettings.activeSmartFadeEnabled
@@ -140,10 +241,24 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val versionAlignmentInProgress get() = AppSettings.versionAlignmentInProgress
         override val appDesignStyle get() = AppSettings.appDesignStyle
         override val playerLayoutMode get() = AppSettings.playerLayoutMode
+        override val playerOptionsStyle get() = AppSettings.playerOptionsStyle
+        override fun setPlayerOptionsStyle(value: PlayerOptionsStyle) = AppSettings.setPlayerOptionsStyle(value)
         override val playerInterfaceStyle get() = AppSettings.playerInterfaceStyle
         override fun setPlayerInterfaceStyle(value: com.music.bitchord.data.settings.PlayerInterfaceStyle) = AppSettings.setPlayerInterfaceStyle(value)
         override val playerWaveStyle get() = AppSettings.playerWaveStyle
+        override val progressBarStyle get() = AppSettings.progressBarStyle
+        override val squiggleFrequency get() = AppSettings.squiggleFrequency
+        override val squiggleAmplitude get() = AppSettings.squiggleAmplitude
+        override val squiggleStrokeWidthDp get() = AppSettings.squiggleStrokeWidthDp
+        override val squiggleSpeed get() = AppSettings.squiggleSpeed
+        override val silkStrandsStrokeWidthDp get() = AppSettings.silkStrandsStrokeWidthDp
+        override val neonWaveStrokeWidthDp get() = AppSettings.neonWaveStrokeWidthDp
+        override val oneUiWaveHeight get() = AppSettings.oneUiWaveHeight
+        override val oneUiWaveSpeed get() = AppSettings.oneUiWaveSpeed
+        override val oneUiProgressVariant get() = AppSettings.oneUiProgressVariant
         override fun setPlayerWaveStyle(value: com.music.bitchord.data.settings.PlayerWaveStyle) = AppSettings.setPlayerWaveStyle(value)
+        override val playerCardOrder get() = AppSettings.playerCardOrder
+        override val hiddenPlayerCards get() = AppSettings.hiddenPlayerCards
         override val playerElasticConfig get() = AppSettings.playerElasticConfig
         override fun setPlayerElasticConfig(value: com.music.bitchord.data.settings.PlayerElasticConfig) = AppSettings.setPlayerElasticConfig(value)
         override val activeTrackWaveform get() = AppSettings.activeTrackWaveform
@@ -380,6 +495,140 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
             accentColor = accentColor,
         )
 
+    @Composable
+    override fun rememberSleepTimerUi(): SleepTimerUi {
+        val status = sleepTimerStatus()
+        return SleepTimerUi(active = status != null, label = status)
+    }
+
+    @Composable
+    override fun SleepTimerSheet(hazeState: HazeState, accentColor: Color?, onDismiss: () -> Unit) {
+        val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+        val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+        val animationSpeed by AppSettings.playerAnimationSpeed.collectAsStateWithLifecycle()
+        val effectiveAccent = accentColor ?: MaterialTheme.colorScheme.primary
+        val palette = remember(effectiveAccent) {
+            ArtworkPalette(
+                background = Color.Transparent,
+                wash = Color.White.copy(alpha = 0.08f),
+                elevated = Color.White.copy(alpha = 0.14f),
+                accent = effectiveAccent,
+                onBackground = Color.White,
+                onBackgroundVariant = Color.White.copy(alpha = 0.70f),
+                divider = Color.White.copy(alpha = 0.12f),
+            )
+        }
+
+        val scope = rememberCoroutineScope()
+        val density = LocalDensity.current
+        val slideOffsetPx = with(density) { 40.dp.toPx() }
+        val enterProgress = remember { Animatable(0f) }
+        var dismissing by remember { mutableStateOf(false) }
+        val speed = animationSpeed.coerceIn(0.5f, 2.0f)
+
+        LaunchedEffect(Unit) {
+            if (reduceAnimation) {
+                enterProgress.snapTo(1f)
+            } else {
+                enterProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.86f,
+                        stiffness = 460f * speed * speed,
+                    ),
+                )
+            }
+        }
+
+        val requestDismiss: () -> Unit = {
+            if (!dismissing) {
+                dismissing = true
+                if (reduceAnimation) {
+                    onDismiss()
+                } else {
+                    scope.launch {
+                        val outDuration = (200f / speed).roundToInt().coerceIn(80, 340)
+                        enterProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = outDuration, easing = DreamyEaseOutEasing),
+                        )
+                        onDismiss()
+                    }
+                }
+            }
+        }
+
+        BackHandler(enabled = true, onBack = requestDismiss)
+
+        val p = enterProgress.value.coerceIn(0f, 1f)
+        val sheetShape = RoundedCornerShape(30.dp)
+        val surfaceModifier = playerModalSurfaceModifier(
+            shape = sheetShape,
+            hazeState = hazeState,
+            accentColor = effectiveAccent,
+            reduceDynamicBlur = reduceDynamicBlur,
+            freezeGeometry = { dismissing || enterProgress.isRunning },
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .containSheetGestures()
+                .background(Color.Black.copy(alpha = 0.44f * p))
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = requestDismiss,
+                ),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 400.dp)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .heightIn(max = 560.dp)
+                    .graphicsLayer {
+                        alpha = p
+                        if (!reduceAnimation) {
+                            translationY = (1f - p) * slideOffsetPx
+                            val s = lerp(0.95f, 1f, p)
+                            scaleX = s
+                            scaleY = s
+                        }
+                    }
+                    .elasticMenuTouch(enabled = !reduceAnimation)
+                    .shadow(
+                        elevation = 24.dp,
+                        shape = sheetShape,
+                        ambientColor = Color.Black.copy(alpha = 0.35f),
+                        spotColor = Color.Black.copy(alpha = 0.35f),
+                    )
+                    .then(surfaceModifier)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = {},
+                    )
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier
+                        .padding(bottom = 8.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.28f)),
+                )
+                CompositionLocalProvider(LocalActionRowStyle provides ActionRowStyle.Sheet) {
+                    SleepTimerPicker(palette = palette, onBack = requestDismiss)
+                }
+            }
+        }
+    }
+
     // The phone is the platform that can turn picked lyrics into a picture: a
     // bitmap, a canvas, the gallery and the chooser are all Android's here. The
     // desktop has no answer to it, so it never sees the pick mode at all.
@@ -401,8 +650,11 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         content: @Composable (backdropSourceModifier: Modifier) -> Unit,
     ) {
         val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-        val glassEnabled by liquidGlassFlow.collectAsStateWithLifecycle()
-        val captureEnabled = glassEnabled && !reduceDynamicBlur
+        val effectiveStyle = rememberEffectiveNowPlayingSurfaceStyle()
+        val captureEnabled = effectiveStyle != SurfaceStyle.SOLID &&
+            effectiveStyle != SurfaceStyle.OG_CHORDPLAY &&
+            !reduceDynamicBlur &&
+            isGlassSupported()
         val binding = rememberPacedPlayerBackdropBinding(
             overlayOpen = overlayActive,
             reduceDynamicBlur = reduceDynamicBlur,
@@ -420,7 +672,28 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     }
 
     @Composable
-    override fun playerModalGlassModifier(
+    override fun ProvidePlayerControlBackdrop(
+        isPlaying: Boolean,
+        liveCanvasVisible: Boolean,
+        trackKey: String,
+        content: @Composable (controlBackdropSourceModifier: Modifier) -> Unit,
+    ) {
+        val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+        val effectiveStyle = rememberEffectiveNowPlayingSurfaceStyle()
+        val captureEnabled = effectiveStyle != SurfaceStyle.SOLID &&
+            effectiveStyle != SurfaceStyle.OG_CHORDPLAY &&
+            !reduceDynamicBlur &&
+            isGlassSupported()
+        val controlBackdrop = rememberLayerBackdrop()
+        CompositionLocalProvider(
+            LocalPlayerControlBackdrop provides if (captureEnabled) controlBackdrop else null,
+        ) {
+            content(if (captureEnabled) Modifier.layerBackdrop(controlBackdrop) else Modifier)
+        }
+    }
+
+    @Composable
+    override fun resolvePlayerModalGlassModifier(
         shape: CornerBasedShape,
         accentColor: Color?,
         freezeGeometry: () -> Boolean,
@@ -431,14 +704,33 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     )
 
     @Composable
-    override fun playerControlGlassModifier(
+    override fun resolvePlayerControlGlassModifier(
         shape: CornerBasedShape,
         accentColor: Color?,
         showBorder: Boolean,
+        active: Boolean,
+        isHeroControl: Boolean,
+        isContainer: Boolean,
+        isTopBar: Boolean,
     ): Modifier? = rememberPlayerControlLiquidGlassModifier(
         shape = shape,
         accentColor = accentColor,
         showBorder = showBorder,
+        active = active,
+        isHeroControl = isHeroControl,
+        isContainer = isContainer,
+        isTopBar = isTopBar,
+    )
+
+    @Composable
+    override fun resolvePlayerCardGlassModifier(
+        shape: CornerBasedShape,
+        accentColor: Color?,
+        freezeGeometry: () -> Boolean,
+    ): Modifier? = rememberPlayerCardSurfaceModifier(
+        shape = shape,
+        accentColor = accentColor,
+        freezeGeometry = freezeGeometry,
     )
 }
 

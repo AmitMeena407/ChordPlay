@@ -55,6 +55,7 @@ import com.music.bitchord.R
 import com.music.bitchord.auth.GoogleAccountSession
 import com.music.bitchord.auth.YouTubeProfile
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.SurfaceStyle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
@@ -107,8 +108,8 @@ fun AccountProfileSelector(
     modifier: Modifier = Modifier,
 ) {
     var managing by remember { mutableStateOf(false) }
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val effectiveStyle = rememberEffectiveSurfaceStyle()
     val activeArtworkUrl by AppSettings.activeTrackArtworkUrl.collectAsStateWithLifecycle()
     val customPalettes by AppSettings.customPalettes.collectAsStateWithLifecycle()
 
@@ -151,17 +152,23 @@ fun AccountProfileSelector(
                 )
                 .widthIn(max = if (isLandscape) 560.dp else 420.dp)
                 .fillMaxWidth()
+                .elasticMenuTouch(enabled = !reduceAnimation)
                 .clip(shape)
                 .then(
-                    if (reduceDynamicBlur) {
-                        Modifier.background(MaterialTheme.colorScheme.surface)
-                    } else if (liquidGlass && isGlassSupported()) {
-                        Modifier.liquidGlass(shape = shape)
-                    } else {
-                        Modifier.optimizedHazeEffect(
-                            state = hazeState,
-                            style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
+                    when (effectiveStyle) {
+                        SurfaceStyle.SOLID -> Modifier.solidSurface(
+                            shape = shape,
+                            color = MaterialTheme.colorScheme.surface,
                         )
+                        SurfaceStyle.FROST,
+                        SurfaceStyle.OG_CHORDPLAY,
+                        -> Modifier.liquidGlass(
+                            shape = shape,
+                            hazeStateOverride = hazeState,
+                        )
+                        SurfaceStyle.LIQUID_GLASS,
+                        SurfaceStyle.OPTICAL_GLASS_V3,
+                        -> Modifier.liquidGlass(shape = shape)
                     },
                 )
                 .clickable(
@@ -322,7 +329,6 @@ fun AccountProfileSelector(
     }
 
     if (showSavePresetDialog) {
-        val useLiquidGlass = LocalLiquidGlassEnabled.current && isGlassSupported() && !reduceDynamicBlur
         val dialogShape = RoundedCornerShape(22.dp)
         val submitPreset = {
             val finalName = presetNameInput.trim().ifBlank { "Style ${customPalettes.size + 1}" }
@@ -335,10 +341,14 @@ fun AccountProfileSelector(
                 artworkUrl = activeArtworkUrl,
             )
             AppSettings.saveCustomPalette(newPalette)
+            AppSettings.selectCustomPalette(newPalette.id)
+            if (!AppSettings.syncPlayerPresetWithHome.value) {
+                AppSettings.selectNowPlayingPalette(newPalette.id)
+            }
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             Toast.makeText(
                 context,
-                "Style \"${finalName}\" saved! Apply it in Settings → Appearance → Color palette",
+                "Style \"${finalName}\" saved and applied to Home & Now Playing",
                 Toast.LENGTH_LONG,
             ).show()
             showSavePresetDialog = false
@@ -361,13 +371,20 @@ fun AccountProfileSelector(
                         .fillMaxWidth()
                         .clip(dialogShape)
                         .then(
-                            when {
-                                reduceDynamicBlur -> Modifier.background(MaterialTheme.colorScheme.surface)
-                                useLiquidGlass -> Modifier.liquidGlass(shape = dialogShape)
-                                else -> Modifier.optimizedHazeEffect(
-                                    state = hazeState,
-                                    style = HazeMaterials.regular(MaterialTheme.colorScheme.surface),
+                            when (effectiveStyle) {
+                                SurfaceStyle.SOLID -> Modifier.solidSurface(
+                                    shape = dialogShape,
+                                    color = MaterialTheme.colorScheme.surface,
                                 )
+                                SurfaceStyle.FROST,
+                                SurfaceStyle.OG_CHORDPLAY,
+                                -> Modifier.liquidGlass(
+                                    shape = dialogShape,
+                                    hazeStateOverride = hazeState,
+                                )
+                                SurfaceStyle.LIQUID_GLASS,
+                                SurfaceStyle.OPTICAL_GLASS_V3,
+                                -> Modifier.liquidGlass(shape = dialogShape)
                             },
                         )
                         .border(GLASS_EDGE_WIDTH, activeAccent.copy(alpha = 0.28f), dialogShape),
@@ -540,8 +557,11 @@ fun AccountProfileSelector(
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.RadioButton, onClick = if (managing) onRemove else onClick)
         .semantics { contentDescription = description }
         .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (profile.avatar != null) AsyncImage(profile.avatar, null, Modifier.size(38.dp).clip(MaterialTheme.shapes.extraLarge))
-        else Icon(Icons.Rounded.Person, null, Modifier.size(38.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(contentAlignment = Alignment.Center) {
+            if (profile.avatar != null) AsyncImage(profile.avatar, null, Modifier.size(38.dp).clip(MaterialTheme.shapes.extraLarge))
+            else Icon(Icons.Rounded.Person, null, Modifier.size(38.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            WinterSantaHatOverlay(avatarSize = 38.dp)
+        }
         Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) {
             Text(profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(profile.handle.ifBlank { stringResource(if (profile.isBrandAccount) R.string.brand_account else R.string.personal) },

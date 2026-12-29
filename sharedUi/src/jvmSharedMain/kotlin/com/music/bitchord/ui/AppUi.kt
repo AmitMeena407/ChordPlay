@@ -11,16 +11,22 @@
  */
 package com.music.bitchord.ui
 
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import com.music.bitchord.data.settings.AppDesignStyle
 import com.music.bitchord.data.settings.SongSwipeAction
+import com.music.bitchord.data.settings.ArtistSort
 import com.music.bitchord.data.settings.LibrarySort
+import com.music.bitchord.data.settings.LibrarySourceFilter
 import com.music.bitchord.data.settings.LibraryViewMode
 import com.music.bitchord.data.settings.LibraryViewType
 import com.music.bitchord.data.settings.SpeedDialLayoutMode
 import com.music.bitchord.data.settings.SpeedDialSource
 import com.music.bitchord.data.settings.SpeedDialTileStyle
+import com.music.bitchord.data.stats.ActivityStatsSnapshot
 import com.music.bitchord.data.model.ShelfItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,11 +75,27 @@ interface AppUiHost {
 
     fun setLibrarySort(value: LibrarySort) {}
 
+    /** Dedicated ordering for Library -> Artists. */
+    val artistSort: StateFlow<ArtistSort>
+        get() = MutableStateFlow(ArtistSort.DEFAULT)
+
+    fun setArtistSort(value: ArtistSort) {}
+
+    /** Local song/collection play counts, lastPlayedAt, and modifiedAt timestamps. */
+    val activityStats: StateFlow<ActivityStatsSnapshot>
+        get() = MutableStateFlow(ActivityStatsSnapshot())
+
     /** Display mode for a Library "Show all" page: grid cards or full-width list rows. */
     val libraryViewMode: StateFlow<LibraryViewMode>
         get() = MutableStateFlow(LibraryViewMode.GRID)
 
     fun setLibraryViewMode(value: LibraryViewMode) {}
+
+    /** Active top-level source filter for the Library screen switcher. */
+    val librarySourceFilter: StateFlow<LibrarySourceFilter>
+        get() = MutableStateFlow(LibrarySourceFilter.ALL)
+
+    fun setLibrarySourceFilter(value: LibrarySourceFilter) {}
 
     /** Layout mode for the Speed Dial section on Home. */
     val speedDialLayoutMode: StateFlow<SpeedDialLayoutMode>
@@ -169,10 +191,55 @@ interface AppUiHost {
     val idleAnimationFrameMs: StateFlow<Long>
         get() = MutableStateFlow(0L)
 
+    /** Fires once when the launch splash iris (or crossfade) settles. */
+    val launchIrisSettled: StateFlow<Boolean>
+        get() = DefaultIrisSettled
+
+    /** True when the effective app-wide surface style is [Optical Glass v3]. */
+    val isGlassV3Active: StateFlow<Boolean>
+        get() = DefaultGlassV3Active
+
+    /**
+     * Non-default-parameter implementation hook for [chromeSurfaceModifier].
+     *
+     * Kept free of default parameter values because `@Composable` interface
+     * methods with both default parameters and a default body (`= null`) can
+     * be constant-folded to `null` by R8 through Compose's generated
+     * `$ComposeDefaultImpls.*$default` bridge.
+     */
+    @Composable
+    fun resolveChromeSurfaceModifier(
+        shape: CornerBasedShape,
+        accentColor: Color?,
+        active: Boolean,
+        isContainer: Boolean,
+    ): Modifier? = null
+
     /** Video ids of the tracks already downloaded, for the mark on their rows. */
     @Composable
     fun downloadedIds(): Set<String>
 }
+
+/**
+ * Returns a non-recursive 4-style surface modifier for inline Home, Library,
+ * Explore, and Search chrome (`MoodFilterChips`, `Your Space` capsule,
+ * `PillSegmentedControl`, filter/action pills), or `null` when unavailable.
+ */
+@Composable
+fun AppUiHost.chromeSurfaceModifier(
+    shape: CornerBasedShape,
+    accentColor: Color? = null,
+    active: Boolean = false,
+    isContainer: Boolean = false,
+): Modifier? = resolveChromeSurfaceModifier(
+    shape = shape,
+    accentColor = accentColor,
+    active = active,
+    isContainer = isContainer,
+)
+
+private val DefaultIrisSettled = MutableStateFlow(true)
+private val DefaultGlassV3Active = MutableStateFlow(false)
 
 object AppUi {
     @Volatile
